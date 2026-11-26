@@ -226,7 +226,7 @@ func (e *edged) syncPod(podCfg *config.PodConfig) {
 
 		switch resType {
 		case model.ResourceTypePod:
-			klog.V(4).InfoS("Pod sync: Edged received message", "operation", op, "resource", result.GetResource(), "source", result.GetSource(), "messageID", result.GetID())
+			klog.InfoS("Pod sync: Edged received message", "operation", op, "resource", result.GetResource(), "source", result.GetSource(), "messageID", result.GetID())
 			if op == model.ResponseOperation && resID == "" && result.GetSource() == modules.MetaManagerModuleName {
 				err := e.handlePodListFromMetaManager(content, rawUpdateChan)
 				if err != nil {
@@ -359,7 +359,9 @@ func (e *edged) handlePodListFromMetaManager(content []byte, updatesChan chan<- 
 	klog.InfoS("Received pod list from MetaManager before kubelet SET",
 		"node", e.nodeName,
 		"databasePodCount", len(lists),
-		"setPodCount", len(pods),
+		"setPodCount", len(pods))
+	klog.V(4).InfoS("Pod list from MetaManager before kubelet SET",
+		"node", e.nodeName,
 		"setPods", klog.KObjs(pods))
 
 	updates := &kubelettypes.PodUpdate{Op: kubelettypes.SET, Pods: pods, Source: kubelettypes.ApiserverSource}
