@@ -79,6 +79,15 @@ func (sctl *SyncController) gcOrphanedObjectSync(sync *v1alpha1.ObjectSync) {
 	object.SetName(sync.Spec.ObjectName)
 	object.SetUID(types.UID(getObjectUID(sync.Name)))
 	if msg := buildEdgeControllerMessage(nodeName, sync.Namespace, resourceType, sync.Spec.ObjectName, model.DeleteOperation, object); msg != nil {
+		if strings.EqualFold(resourceType, model.ResourceTypeSecret) {
+			klog.InfoS("Sending metadata-only delete secret to edge from reliable sync",
+				"node", nodeName,
+				"namespace", sync.Namespace,
+				"name", sync.Spec.ObjectName,
+				"uid", getObjectUID(sync.Name),
+				"messageID", msg.GetID(),
+				"resource", msg.GetResource())
+		}
 		beehiveContext.Send(commonconst.DefaultContextSendModuleName, *msg)
 	} else {
 		if err := sctl.crdclient.ReliablesyncsV1alpha1().ObjectSyncs(sync.Namespace).Delete(context.Background(), sync.Name, *metav1.NewDeleteOptions(0)); err != nil {

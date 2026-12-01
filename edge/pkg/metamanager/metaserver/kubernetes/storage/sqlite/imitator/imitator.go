@@ -52,6 +52,13 @@ func (s *imitator) Inject(msg model.Message) {
 		if err != nil {
 			key := metaserver.KeyFunc(e.Object)
 			klog.Errorf("failed to serve event {type:%v,key:%v}", e.Type, key)
+			if msg.GetOperation() == model.DeleteOperation && resTypeOfMessage(&msg) == model.ResourceTypeSecret {
+				klog.ErrorS(err, "Failed to apply delete secret event to meta_v2, meta_v2 record may remain stale",
+					"resource", msg.GetResource(),
+					"messageID", msg.GetID(),
+					"eventType", e.Type,
+					"metaKey", key)
+			}
 			continue
 		}
 		// TODO: move Trigger inside InsertOrUpdateObj and DeleteObj
@@ -59,7 +66,14 @@ func (s *imitator) Inject(msg model.Message) {
 	}
 }
 
-//TODO: filter out insert or update req that the obj's rev is smaller than the stored
+// resTypeOfMessage returns the resource type token of a message resource like
+// "default/secret/s1" (optionally suffixed with app/domain).
+func resTypeOfMessage(msg *model.Message) string {
+	_, resType, _ := parseResource(msg.GetResource())
+	return resType
+}
+
+// TODO: filter out insert or update req that the obj's rev is smaller than the stored
 func (s *imitator) InsertOrUpdateObj(ctx context.Context, obj runtime.Object) error {
 	key, err := metaserver.KeyFuncObj(obj)
 	if err != nil {

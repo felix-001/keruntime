@@ -323,6 +323,12 @@ func (ns *NodeSession) syncAckMessage() (bool, error) {
 
 	copyMsg := common.DeepCopy(msg)
 	common.TrimMessage(copyMsg)
+	if common.IsDeleteSecretMessage(msg) {
+		klog.InfoS("NodeSession sending delete secret to edge",
+			"node", ns.nodeID,
+			"resource", copyMsg.GetResource(),
+			"messageID", copyMsg.GetID())
+	}
 
 	err = ns.sendMessageWithRetry(copyMsg, msg)
 	switch {
@@ -553,6 +559,13 @@ func (ns *NodeSession) saveNonNamespaceResourceSuccess(msg *beehivemodel.Message
 }
 
 func (ns *NodeSession) deleteSuccessPoint(resourceNamespace, objectSyncName string, msg *beehivemodel.Message) {
+	if common.IsDeleteSecretMessage(msg) {
+		klog.InfoS("NodeSession received delete secret ACK from edge, removing success point",
+			"node", ns.nodeID,
+			"resource", msg.GetResource(),
+			"messageID", msg.GetID(),
+			"objectSyncName", objectSyncName)
+	}
 	if resourceNamespace == v2.NullNamespace {
 		err := ns.reliableClient.
 			ReliablesyncsV1alpha1().ClusterObjectSyncs().

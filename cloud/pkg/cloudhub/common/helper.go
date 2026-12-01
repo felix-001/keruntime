@@ -66,6 +66,25 @@ func GetMessageDeletionTimestamp(msg *beehivemodel.Message) (*v1.Time, error) {
 	return accessor.GetDeletionTimestamp(), nil
 }
 
+// IsSecretResource reports whether the message resource points at a Secret, e.g.
+// "default/secret/s1", "default/secret/s1/app/domain" or, before TrimMessage,
+// "node/n1/default/secret/s1". Used by the delete-secret tracing logs.
+func IsSecretResource(msg *beehivemodel.Message) bool {
+	if msg == nil {
+		return false
+	}
+	tokens := strings.Split(msg.GetResource(), "/")
+	if len(tokens) >= 3 && tokens[1] == beehivemodel.ResourceTypeSecret {
+		return true
+	}
+	return len(tokens) >= 5 && tokens[0] == model.ResNode && tokens[3] == beehivemodel.ResourceTypeSecret
+}
+
+// IsDeleteSecretMessage reports whether the message is a Secret deletion.
+func IsDeleteSecretMessage(msg *beehivemodel.Message) bool {
+	return msg != nil && msg.GetOperation() == beehivemodel.DeleteOperation && IsSecretResource(msg)
+}
+
 // TrimMessage trims resource field in message
 // before: node/{nodename}/{namespace}/pod/{podname}
 // after: {namespace}/pod/{podname}
@@ -82,7 +101,7 @@ func TrimMessage(msg *beehivemodel.Message) {
 }
 
 func ConstructConnectMessage(info *model.HubInfo, isConnected bool) *beehivemodel.Message {
-	connected := model.OpConnect  // TODO: handle a NodeConnect Event
+	connected := model.OpConnect // TODO: handle a NodeConnect Event
 	if !isConnected {
 		connected = model.OpDisConnect
 	}

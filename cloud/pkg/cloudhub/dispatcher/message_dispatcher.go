@@ -154,7 +154,21 @@ func (md *messageDispatcher) DispatchDownstream() {
 			_, isSelfConnect := md.SessionManager.IsNodeConnectSelf(nodeID)
 			if !isSelfConnect {
 				klog.Warningf("node %s is not connected to this cloud", nodeID)
+				if common.IsDeleteSecretMessage(&msg) {
+					klog.InfoS("CloudHub dropped delete secret, node is not connected to this cloud",
+						"node", nodeID,
+						"resource", msg.GetResource(),
+						"messageID", msg.GetID())
+				}
 				continue
+			}
+
+			if common.IsDeleteSecretMessage(&msg) {
+				klog.InfoS("CloudHub received metadata-only delete secret from reliable sync",
+					"node", nodeID,
+					"resource", msg.GetResource(),
+					"messageID", msg.GetID(),
+					"resourceVersion", msg.GetResourceVersion())
 			}
 
 			switch {
@@ -222,6 +236,8 @@ func (md *messageDispatcher) enqueueNoAckMessage(nodeID string, msg *beehivemode
 }
 
 func (md *messageDispatcher) enqueueAckMessage(nodeID string, msg *beehivemodel.Message) {
+	trackSecretDelete := common.IsDeleteSecretMessage(msg)
+
 	// Message that require ack MUST have resource version.
 	if msg.GetResourceVersion() == "" && !isDeleteMessage(msg) {
 		return
@@ -234,6 +250,12 @@ func (md *messageDispatcher) enqueueAckMessage(nodeID string, msg *beehivemodel.
 	messageKey, err := common.AckMessageKeyFunc(msg)
 	if err != nil {
 		klog.Errorf("fail to get key for message: %s, err: %v", msg.String(), err)
+		if trackSecretDelete {
+			klog.ErrorS(err, "CloudHub failed to build key for delete secret, message dropped",
+				"node", nodeID,
+				"resource", msg.GetResource(),
+				"messageID", msg.GetID())
+		}
 		return
 	}
 
@@ -242,9 +264,21 @@ func (md *messageDispatcher) enqueueAckMessage(nodeID string, msg *beehivemodel.
 		if shouldEnqueue {
 			if err := nodeStore.Add(msg); err != nil {
 				klog.Errorf("fail to add message %v nodeStore, err: %v", msg, err)
+				if trackSecretDelete {
+					klog.ErrorS(err, "CloudHub failed to store delete secret, message not queued",
+						"node", nodeID,
+						"resource", msg.GetResource(),
+						"messageID", msg.GetID())
+				}
 				return
 			}
 			nodeQueue.Add(messageKey)
+			if trackSecretDelete {
+				klog.InfoS("CloudHub enqueued delete secret to node ack queue",
+					"node", nodeID,
+					"resource", msg.GetResource(),
+					"messageID", msg.GetID())
+			}
 		}
 	}()
 

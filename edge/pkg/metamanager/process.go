@@ -302,6 +302,15 @@ func (m *metaManager) handleMessage(message *model.Message) error {
 				return fmt.Errorf("failed to delete pod meta to DB: %w", err)
 			}
 		} else {
+			// A metadata-only delete carries no labels, so resKey may stay ns/secret/name
+			// while a native-app row is stored as ns/secret/name/app/domain. Log the key
+			// before deleting so a no-op delete is visible instead of silent.
+			if resType == model.ResourceTypeSecret {
+				klog.InfoS("Deleting secret meta from DB",
+					"resource", message.GetResource(),
+					"metaKey", resKey,
+					"messageID", message.GetID())
+			}
 			err := dao.DeleteMetaByKey(resKey)
 			if err != nil {
 				klog.Errorf("delete meta failed, %s", msgDebugInfo(message))
