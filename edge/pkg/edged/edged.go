@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -186,6 +187,14 @@ func newEdged(enable bool, nodeName, namespace string) (*edged, error) {
 	return ed, nil
 }
 
+// isSecretResource reports whether the message resource points at a Secret,
+// e.g. "default/secret/s1" or "default/secret/s1/app/domain".
+// Used by the delete-secret tracing logs.
+func isSecretResource(resource string) bool {
+	tokens := strings.Split(resource, "/")
+	return len(tokens) >= 3 && tokens[1] == model.ResourceTypeSecret
+}
+
 func (e *edged) syncPod(podCfg *config.PodConfig) {
 	time.Sleep(10 * time.Second)
 
@@ -209,6 +218,15 @@ func (e *edged) syncPod(podCfg *config.PodConfig) {
 			continue
 		}
 
+		// Logged before ParseResourceEdge because native app resources use
+		// 5 segments (ns/secret/name/app/domain) and would fail parsing.
+		if result.GetOperation() == model.DeleteOperation && isSecretResource(result.GetResource()) {
+			klog.InfoS("Edged received delete secret message",
+				"resource", result.GetResource(),
+				"messageID", result.GetID(),
+				"source", result.GetSource())
+		}
+
 		_, resType, resID, err := util.ParseResourceEdge(result.GetResource(), result.GetOperation())
 		if err != nil {
 			klog.Errorf("failed to parse the Resource: %v", err)
@@ -226,7 +244,7 @@ func (e *edged) syncPod(podCfg *config.PodConfig) {
 
 		switch resType {
 		case model.ResourceTypePod:
-			klog.V(4).InfoS("Pod sync: Edged received message", "operation", op, "resource", result.GetResource(), "source", result.GetSource(), "messageID", result.GetID())
+			klog.InfoS("Pod sync: Edged received message", "operation", op, "resource", result.GetResource(), "source", result.GetSource(), "messageID", result.GetID())
 			if op == model.ResponseOperation && resID == "" && result.GetSource() == modules.MetaManagerModuleName {
 				err := e.handlePodListFromMetaManager(content, rawUpdateChan)
 				if err != nil {
@@ -272,6 +290,12 @@ func (e *edged) syncPod(podCfg *config.PodConfig) {
 				beehiveContext.SendResp(*resp)
 			}
 		default:
+			if op == model.DeleteOperation && resType == model.ResourceTypeSecret {
+				klog.InfoS("Edged ignored delete secret message, secret state is owned by MetaManager",
+					"resource", result.GetResource(),
+					"messageID", result.GetID())
+				continue
+			}
 			klog.Errorf("resType is not pod or configmap or secret or volume: resType is %s", resType)
 			continue
 		}

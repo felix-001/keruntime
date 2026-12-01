@@ -121,6 +121,14 @@ func sendToCloud(message *model.Message) {
 	beehiveContext.SendToGroup(string(metaManagerConfig.Config.ContextSendGroup), *message)
 }
 
+// isSecretResource reports whether the message resource points at a Secret,
+// e.g. "default/secret/s1" or "default/secret/s1/app/domain".
+// Used by the delete-secret tracing logs.
+func isSecretResource(resource string) bool {
+	tokens := strings.Split(resource, constants.ResourceSep)
+	return len(tokens) >= 3 && tokens[1] == model.ResourceTypeSecret
+}
+
 // Resource format: <namespace>/<restype>[/resid]
 // return <reskey, restype, resid>
 func parseResource(message *model.Message) (string, string, string, string, string) {
@@ -297,7 +305,19 @@ func (m *metaManager) handleMessage(message *model.Message) error {
 			err := dao.DeleteMetaByKey(resKey)
 			if err != nil {
 				klog.Errorf("delete meta failed, %s", msgDebugInfo(message))
+				if resType == model.ResourceTypeSecret {
+					klog.ErrorS(err, "Failed to delete secret meta from DB",
+						"resource", message.GetResource(),
+						"metaKey", resKey,
+						"messageID", message.GetID())
+				}
 				return fmt.Errorf("delete meta failed, %s", err)
+			}
+			if resType == model.ResourceTypeSecret {
+				klog.InfoS("Deleted secret meta from DB",
+					"resource", message.GetResource(),
+					"metaKey", resKey,
+					"messageID", message.GetID())
 			}
 		}
 	}
@@ -414,6 +434,15 @@ func (m *metaManager) processResponse(message model.Message) {
 
 func (m *metaManager) processDelete(message model.Message) {
 	_, resType, _, _, _ := parseResource(&message)
+	traceSecret := resType == model.ResourceTypeSecret
+	if traceSecret {
+		klog.InfoS("MetaManager processing delete secret message",
+			"resource", message.GetResource(),
+			"messageID", message.GetID(),
+			"parentID", message.GetParentID(),
+			"source", message.GetSource(),
+			"sync", message.IsSync())
+	}
 	if resType == model.ResourceTypePod && message.GetSource() == modules.EdgedModuleName {
 		// if pod is deleted in K8s, then a new delete message will be sent to edge
 		sendToCloud(&message)
@@ -423,6 +452,11 @@ func (m *metaManager) processDelete(message model.Message) {
 	// via imitator.DefaultV2Client.DeletePodByUID.
 	if resType != model.ResourceTypePod {
 		imitator.DefaultV2Client.Inject(message)
+		if traceSecret {
+			klog.InfoS("MetaManager injected delete secret into meta_v2",
+				"resource", message.GetResource(),
+				"messageID", message.GetID())
+		}
 	}
 
 	localCleanup := resType == model.ResourceTypePod && message.GetSource() == m.Name() && message.IsSync()
@@ -442,6 +476,12 @@ func (m *metaManager) processDelete(message model.Message) {
 		}
 	}
 	if err != nil {
+		if traceSecret {
+			klog.ErrorS(err, "MetaManager failed to delete secret meta",
+				"resource", message.GetResource(),
+				"messageID", message.GetID(),
+				"sync", message.IsSync())
+		}
 		if localCleanup {
 			errResponse := model.NewMessage(message.GetID()).
 				SetResourceOperation(message.GetResource(), model.ResponseErrorOperation).
@@ -466,9 +506,20 @@ func (m *metaManager) processDelete(message model.Message) {
 			return
 		}
 		sendToEdged(&edgedMessage, false)
+		if traceSecret {
+			klog.InfoS("MetaManager forwarded delete secret to edged",
+				"resource", edgedMessage.GetResource(),
+				"messageID", edgedMessage.GetID())
+		}
 	}
 	resp := message.NewRespByMessage(&message, OK)
 	sendToCloud(resp)
+	if traceSecret {
+		klog.InfoS("MetaManager sending ACK for delete secret to cloud",
+			"resource", message.GetResource(),
+			"ackMessageID", resp.GetID(),
+			"parentID", resp.GetParentID())
+	}
 }
 
 func (m *metaManager) schedulePodDeleteSnapshotRetry(message model.Message) {
@@ -955,6 +1006,11 @@ func (m *metaManager) runMetaManager() {
 				continue
 			}
 			klog.V(2).Infof("get a message %+v", msg)
+			if msg.GetOperation() == model.DeleteOperation && isSecretResource(msg.GetResource()) {
+				klog.InfoS("MetaManager received delete secret message",
+					"resource", msg.GetResource(),
+					"messageID", msg.GetID())
+			}
 			m.process(msg)
 		}
 	}()

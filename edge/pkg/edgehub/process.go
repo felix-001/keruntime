@@ -3,6 +3,7 @@ package edgehub
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8s.io/klog/v2"
@@ -45,6 +46,19 @@ func isSyncResponse(msgID string) bool {
 	return msgID != ""
 }
 
+// isSecretResource reports whether the message resource points at a Secret,
+// e.g. "default/secret/s1" or "default/secret/s1/app/domain".
+// Used by the delete-secret tracing logs.
+func isSecretResource(resource string) bool {
+	tokens := strings.Split(resource, "/")
+	return len(tokens) >= 3 && tokens[1] == model.ResourceTypeSecret
+}
+
+// isDeleteSecretMsg reports whether the message is a Secret deletion.
+func isDeleteSecretMsg(msg *model.Message) bool {
+	return msg.GetOperation() == model.DeleteOperation && isSecretResource(msg.GetResource())
+}
+
 func init() {
 	handler := &defaultHandler{}
 	msghandler.RegisterHandler(handler)
@@ -77,6 +91,12 @@ func (*defaultHandler) Process(message *model.Message, clientHub clients.Adapter
 	if isResponse {
 		beehiveContext.SendResp(*message)
 		return nil
+	}
+	if isDeleteSecretMsg(message) {
+		klog.InfoS("EdgeHub dispatching delete secret message",
+			"moduleGroup", md,
+			"resource", message.GetResource(),
+			"messageID", message.GetID())
 	}
 	if group == messagepkg.UserGroupName && message.GetSource() == "router_eventbus" {
 		beehiveContext.Send(modules.EventBusModuleName, *message)
@@ -114,6 +134,12 @@ func (eh *EdgeHub) routeToEdge() {
 		}
 
 		klog.V(4).Infof("[edgehub/routeToEdge] receive msg from cloud, msg:% +v", message)
+		if isDeleteSecretMsg(&message) {
+			klog.InfoS("EdgeHub received delete secret message from cloud",
+				"resource", message.GetResource(),
+				"messageID", message.GetID(),
+				"parentID", message.GetParentID())
+		}
 		err = eh.dispatch(message)
 		if err != nil {
 			klog.Errorf("failed to dispatch message, discard: %v", err)
@@ -146,6 +172,13 @@ func (eh *EdgeHub) routeToCloud() {
 			klog.Errorf("failed to receive message from edge: %v", err)
 			time.Sleep(time.Second)
 			continue
+		}
+
+		if message.GetOperation() == model.ResponseOperation && isSecretResource(message.GetResource()) {
+			klog.InfoS("EdgeHub sending secret ACK to cloud",
+				"resource", message.GetResource(),
+				"messageID", message.GetID(),
+				"parentID", message.GetParentID())
 		}
 
 		err = eh.tryThrottle(message.GetID())
