@@ -272,9 +272,10 @@ func (s *imitator) ListAndWatch(ctx context.Context, key string) (Resp, <-chan w
 	return resp, events, nil
 }
 
-// watchQueueSize allows a snapshot-sized burst plus headroom until the cap is reached.
-// More than 8192 pending live events during initial delivery still force a 410 and relist.
+// watchQueueSize bounds the live backlog at min(100 + rows, 8192); overflow expires
+// the watch during either snapshot delivery or steady-state consumption.
 func watchQueueSize(rows int) int {
+	// Keep base headroom at least as large as either SQLite watcher buffer (incomingBufSize, outgoingBufSize).
 	const baseQueueSize = 100
 	const maxQueueSize = 8192
 	if rows >= maxQueueSize-baseQueueSize {

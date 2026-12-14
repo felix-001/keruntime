@@ -78,12 +78,21 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 	defer stopFresh()
 	resp, fresh, err := client.ListAndWatch(freshCtx, key)
 	if err == nil {
-		// Run before the parent's deferred cancel: read uses the parent deadline to bound the drain.
+		// Run before the parent's deferred cancel so its deadline bounds the drain.
 		defer func() {
 			stopFresh()
-			// Closing fresh acknowledges that the cancellation goroutine unregistered the hook.
-			if event, open := read(fresh); open {
-				t.Errorf("unexpected event while stopping fresh watch: %#v", event)
+			// Drain until the cancellation goroutine unregisters the hook and closes fresh.
+			for {
+				select {
+				case event, open := <-fresh:
+					if !open {
+						return
+					}
+					t.Errorf("unexpected event while stopping fresh watch: %#v", event)
+				case <-ctx.Done():
+					t.Errorf("timed out waiting for fresh watch shutdown: %v", ctx.Err())
+					return
+				}
 			}
 		}()
 	}

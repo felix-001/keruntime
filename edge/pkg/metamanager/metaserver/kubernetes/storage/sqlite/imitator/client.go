@@ -42,7 +42,7 @@ type Client interface {
 	Get(ctx context.Context, key string) (Resp, error)
 	// ListAndWatch reads the snapshot and registers the hook atomically with respect to local Pod cleanup.
 	// Errors returned here indicate setup failure; after registration, failures arrive as watch.Error events.
-	// Even during initial delivery, exceeding the 8192-event backlog cap requires a relist (410).
+	// Exceeding min(100 + snapshot rows, 8192) pending live events at any time requires a relist (410).
 	ListAndWatch(ctx context.Context, key string) (Resp, <-chan watch.Event, error)
 }
 
