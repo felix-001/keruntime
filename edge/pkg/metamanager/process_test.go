@@ -1636,6 +1636,8 @@ func TestProcessDeletePodWithoutV2RecordTriggersWatch(t *testing.T) {
 	defer mockCtrl.Finish()
 	previousDB := dbm.DBAccess
 	defer func() { dbm.DBAccess = previousDB }()
+	previousRev := imitator.DefaultV2Client.GetRevision()
+	defer imitator.DefaultV2Client.SetRevision(previousRev)
 	ormer := beego.NewMockOrmer(mockCtrl)
 	query := beego.NewMockQuerySeter(mockCtrl)
 	dbm.DBAccess = ormer
@@ -1784,15 +1786,10 @@ func TestProcessDeletePodWithoutV2RecordLocalCleanupPreservesCloudWatch(t *testi
 		}
 	}
 
-	for i := 0; i < 2; i++ {
-		select {
-		case event := <-events:
-			if event.Type != watch.Error || !apierrors.IsResourceExpired(apierrors.FromObject(event.Object)) {
-				t.Fatalf("unexpected watch event: %#v", event)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("missing fallback watch expiry %d", i+1)
-		}
+	select {
+	case event := <-events:
+		t.Fatalf("cleanup without a v2 record invalidated the watch: %#v", event)
+	default:
 	}
 	const configMaps = "/core/v1/configmaps/default"
 	listed, err := imitator.DefaultV2Client.List(context.Background(), configMaps)

@@ -133,7 +133,7 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 	}
 	key := fmt.Sprintf("/core/v1/pods/%s/%s", pod.Namespace, pod.Name)
 	var events []watch.Event
-	var invalidate bool
+	var invalidate func()
 
 	if err := func() error {
 		s.lock.Lock()
@@ -183,7 +183,9 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 				events = append(events, watch.Event{Type: watch.Deleted, Object: object})
 			}
 			if pod.ResourceVersion == "" {
-				invalidate = eventSent || !hasRecords
+				if eventSent {
+					invalidate = watchhook.PreparePodWatchInvalidation(key)
+				}
 				return nil
 			}
 			if !eventSent && !hasRecords {
@@ -214,8 +216,8 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 		return err
 	}
 
-	if invalidate {
-		watchhook.InvalidatePodWatches(key)
+	if invalidate != nil {
+		invalidate()
 	}
 	for _, event := range events {
 		watchhook.TriggerPodDeletion(event)
@@ -240,22 +242,35 @@ func (s *imitator) Get(ctx context.Context, key string) (Resp, error) {
 	}
 }
 func (s *imitator) List(ctx context.Context, key string) (Resp, error) {
+	s.lock.RLock()
+	defer s.lock.RUnlock()
+	return s.listLocked(key)
+}
+
+func (s *imitator) listLocked(key string) (Resp, error) {
 	gvr, ns, name := metaserver.ParseKey(key)
 	//if name != NullName {
 	//	return Resp{}, fmt.Errorf("dao client list must not have resource name")
 	//}
 	klog.Infof("%v,%v,%v", gvr, ns, name)
 	var resp Resp
-	s.lock.RLock()
 	results, err := v2.RawMetaByGVRNN(gvr, ns, name)
 	resp.Revision = s.revision
-
-	s.lock.RUnlock()
 	if err != nil {
 		return Resp{}, err
 	}
 	resp.Kvs = results
 	return resp, nil
+}
+
+func (s *imitator) ListAndWatch(ctx context.Context, key string) (Resp, <-chan watch.Event, error) {
+	s.lock.RLock()
+	defer s.lock.RUnlock()
+	resp, err := s.listLocked(key)
+	if err != nil {
+		return Resp{}, nil, err
+	}
+	return resp, s.Watch(ctx, key, resp.Revision), nil
 }
 
 func (s *imitator) GetRevision() uint64 {

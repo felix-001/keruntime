@@ -51,7 +51,8 @@ func TriggerPodDeletion(e watch.Event) {
 	trigger(e, true)
 }
 
-func InvalidatePodWatches(key string) {
+// PreparePodWatchInvalidation snapshots matching hooks and returns the delivery function.
+func PreparePodWatchInvalidation(key string) func() {
 	gvr, namespace, name := metaserver.ParseKey(key)
 	hooksLock.RLock()
 	matching := make([]*WatchHook, 0)
@@ -63,10 +64,12 @@ func InvalidatePodWatches(key string) {
 		}
 	}
 	hooksLock.RUnlock()
-	status := apierrors.NewResourceExpired("local Pod cache changed; relist required").Status()
-	for _, hook := range matching {
-		if err := hook.Do(watch.Event{Type: watch.Error, Object: status.DeepCopy()}); err != nil {
-			klog.Errorf("failed to invalidate Pod watch: %v", err)
+	return func() {
+		status := apierrors.NewResourceExpired("local Pod cache changed; relist required").Status()
+		for _, hook := range matching {
+			if err := hook.Do(watch.Event{Type: watch.Error, Object: status.DeepCopy()}); err != nil {
+				klog.Errorf("failed to invalidate Pod watch: %v", err)
+			}
 		}
 	}
 }

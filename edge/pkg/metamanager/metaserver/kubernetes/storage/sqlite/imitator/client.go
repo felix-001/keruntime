@@ -13,7 +13,7 @@ import (
 
 	"github.com/kubeedge/beehive/pkg/core/model"
 	"github.com/kubeedge/kubeedge/edge/pkg/common/dbm"
-	"github.com/kubeedge/kubeedge/edge/pkg/metamanager/dao/v2"
+	v2 "github.com/kubeedge/kubeedge/edge/pkg/metamanager/dao/v2"
 )
 
 // DefaultV2Client is the only one client. Because of v2Client
@@ -38,6 +38,7 @@ type Client interface {
 	// This set of functions for upper storage
 	List(ctx context.Context, key string) (Resp, error)
 	Get(ctx context.Context, key string) (Resp, error)
+	ListAndWatch(ctx context.Context, key string) (Resp, <-chan watch.Event, error)
 	Watch(ctx context.Context, key string, ResourceVersion uint64) <-chan watch.Event
 }
 

@@ -80,8 +80,7 @@ func (wc *watchChan) Receive(e watch.Event) error {
 }
 
 // Watch watches on a key and returns a watch.Interface that transfers relevant notifications.
-// If rev is zero, it will return the existing object(s) and then start watching from
-// the maximum revision+1 from returned objects.
+// If rev is zero, it returns the existing objects followed by events newer than the LIST revision.
 // If rev is non-zero, it will watch events happened after given revision.
 // If recursive is false, it watches on given key.
 // If recursive is true, it watches any children and directories under the key, excluding the root key itself.
@@ -159,49 +158,22 @@ func (wc *watchChan) ResultChan() <-chan watch.Event {
 	return wc.resultChan
 }
 
-// sync tries to retrieve existing data and send them to process.
-// The revision to watch will be set to the revision in response.
-// All events sent will have isCreated=true
-func (wc *watchChan) sync() error {
-	switch wc.recursive {
-	case true: /*list*/
-		resp, err := wc.watcher.client.List(context.TODO(), wc.key)
-		if err != nil {
-			return err
-		}
-		for _, kv := range *resp.Kvs {
-			event, err := wc.parseMeta(&kv)
-			if err != nil {
-				klog.Errorf("parse meta failed, %v", err)
-				continue
-			}
-			wc.sendEvent(event)
-		}
-		wc.initialRev = int64(resp.Revision)
-	case false: /*get*/
-		resp, err := wc.watcher.client.List(context.TODO(), wc.key)
-		if err != nil {
-			return err
-		}
-		if len(*resp.Kvs) > 1 {
-			klog.Warningf("get %v obj in key %v", len(*resp.Kvs), wc.key)
-		}
-		for _, kv := range *resp.Kvs {
-			event, err := wc.parseMeta(&kv)
-			if err != nil {
-				klog.Errorf("parse meta failed, %v", err)
-				continue
-			}
-			wc.sendEvent(event)
-		}
-		wc.initialRev = int64(resp.Revision)
+// sendInitialEvents delivers the LIST snapshot before consuming live events.
+func (wc *watchChan) sendInitialEvents(resp imitator.Resp) {
+	if !wc.recursive && len(*resp.Kvs) > 1 {
+		klog.Warningf("get %v obj in key %v", len(*resp.Kvs), wc.key)
 	}
-	klog.Infof("get storage revision:%v", wc.initialRev)
-	return nil
+	for _, kv := range *resp.Kvs {
+		event, err := wc.parseMeta(&kv)
+		if err != nil {
+			klog.Errorf("parse meta failed, %v", err)
+			continue
+		}
+		wc.sendEvent(event)
+	}
 }
 
-// parseMeta converts meta data to watch.Event
-// and is only called in sync()
+// parseMeta converts snapshot data to an Added event.
 func (wc *watchChan) parseMeta(kv *v2.MetaV2) (*watch.Event, error) {
 	obj, err := runtime.Decode(wc.watcher.codec, []byte(kv.Value))
 	if err != nil {
@@ -227,15 +199,20 @@ func logWatchChannelErr(err error) {
 // - watch on given key and send events to process.
 func (wc *watchChan) startWatching(watchClosedCh chan struct{}) {
 	klog.Infof("start watching, rev:%v", wc.initialRev)
+	var liveEvents <-chan watch.Event
 	if wc.initialRev == 0 {
-		if err := wc.sync(); err != nil {
+		resp, events, err := wc.watcher.client.ListAndWatch(wc.ctx, wc.key)
+		if err != nil {
 			klog.Errorf("failed to sync with latest state: %v", err)
 			wc.sendError(err)
 			return
 		}
+		liveEvents = events
+		wc.sendInitialEvents(resp)
+	} else {
+		liveEvents = wc.watcher.client.Watch(wc.ctx, wc.key, uint64(wc.initialRev))
 	}
-	wch := wc.watcher.client.Watch(wc.ctx, wc.key, uint64(wc.initialRev))
-	for wres := range wch {
+	for wres := range liveEvents {
 		event := wres
 		wc.sendEvent(&event)
 	}

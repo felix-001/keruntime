@@ -109,7 +109,7 @@ func TestTriggerPodDeletionHonorsResourceVersion(t *testing.T) {
 		t.Fatal("watcher did not observe the current Pod")
 	}
 
-	TriggerPodDeletion(watch.Event{Type: watch.Deleted, Object: podObject("old", "100")})
+	TriggerPodDeletion(watch.Event{Type: watch.Deleted, Object: podObject("new", "100")})
 	select {
 	case event := <-events:
 		t.Fatalf("stale deletion was delivered: %#v", event)
