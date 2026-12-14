@@ -17,7 +17,7 @@ func TestTriggerConcurrentWithHookLifecycle(t *testing.T) {
 		defer close(done)
 		for i := 0; i < iterations; i++ {
 			ctx, cancel := context.WithCancel(context.Background())
-			receiver, events := NewContextChanReceiver(ctx, 4)
+			receiver, events := NewContextChanReceiver(ctx, "/core/v1/pods/default/pod", 4)
 			hook, err := NewWatchHook("/core/v1/pods/default/pod", 0, receiver)
 			if err != nil {
 				cancel()
@@ -43,25 +43,30 @@ func TestTriggerConcurrentWithHookLifecycle(t *testing.T) {
 
 func TestSlowWatchExpiresWithoutBlockingOtherHooks(t *testing.T) {
 	const key = "/core/v1/pods/default/pod"
-	receiver, slowEvents := NewContextChanReceiver(context.Background(), 1)
+	receiver, slowEvents := NewContextChanReceiver(context.Background(), key, 3)
 	slow, err := NewWatchHook(key, 0, receiver)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(slow.Stop)
-	healthyEvents := make(chan watch.Event, 3)
+	healthyEvents := make(chan watch.Event, 5)
 	healthy, err := NewWatchHook(key, 0, NewChanReceiver(healthyEvents))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(healthy.Stop)
-	first := watch.Event{Type: watch.Added, Object: podObject("uid", "300")}
-	second := watch.Event{Type: watch.Modified, Object: podObject("uid", "301")}
+	events := []watch.Event{
+		{Type: watch.Added, Object: podObject("uid", "300")},
+		{Type: watch.Modified, Object: podObject("uid", "301")},
+		{Type: watch.Modified, Object: podObject("uid", "302")},
+		{Type: watch.Modified, Object: podObject("uid", "303")},
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Trigger(first)
-		Trigger(second)
+		for _, event := range events {
+			Trigger(event)
+		}
 		PreparePodWatchInvalidation(key)()
 	}()
 	select {
@@ -69,17 +74,16 @@ func TestSlowWatchExpiresWithoutBlockingOtherHooks(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("slow watch blocked dispatch")
 	}
-	if len(slowEvents) != 2 || len(healthyEvents) != 3 {
+	if cap(slowEvents) != 4 || len(slowEvents) != 4 || len(healthyEvents) != 5 {
 		t.Fatalf("unexpected queue lengths: slow=%d, healthy=%d", len(slowEvents), len(healthyEvents))
 	}
-	if event := <-slowEvents; event != first {
-		t.Fatalf("unexpected first event: %#v", event)
+	for i, want := range events {
+		if <-healthyEvents != want || (i < 3 && <-slowEvents != want) {
+			t.Fatalf("missing or out-of-order event %d", i)
+		}
 	}
 	if event := <-slowEvents; event.Type != watch.Error || !apierrors.IsResourceExpired(apierrors.FromObject(event.Object)) {
 		t.Fatalf("expected queue overflow to expire watch, got %#v", event)
-	}
-	if <-healthyEvents != first || <-healthyEvents != second {
-		t.Fatal("healthy watch did not receive both live events in order")
 	}
 }
 

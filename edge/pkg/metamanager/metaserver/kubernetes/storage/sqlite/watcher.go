@@ -22,7 +22,6 @@ package sqlite
 
 import (
 	"context"
-	"strings"
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -69,12 +68,6 @@ func newWatcher(client imitator.Client, codec runtime.Codec) *watcher {
 		client: client,
 		codec:  codec,
 	}
-}
-
-// To implement Receiver
-func (wc *watchChan) Receive(e watch.Event) error {
-	wc.sendEvent(&e)
-	return nil
 }
 
 // Watch watches on a key and returns a watch.Interface that transfers relevant notifications.
@@ -180,15 +173,6 @@ func (wc *watchChan) parseMeta(kv *v2.MetaV2) (*watch.Event, error) {
 	}, nil
 }
 
-// logWatchChannelErr checks whether the error is about mvcc revision compaction which is regarded as warning
-func logWatchChannelErr(err error) {
-	if !strings.Contains(err.Error(), "mvcc: required revision has been compacted") {
-		klog.Errorf("watch chan error: %v", err)
-	} else {
-		klog.Warningf("watch chan error: %v", err)
-	}
-}
-
 // startWatching enqueues the LIST snapshot before consuming live events.
 func (wc *watchChan) startWatching(watchClosedCh chan struct{}) {
 	resp, liveEvents, err := wc.watcher.client.ListAndWatch(wc.ctx, wc.key)
@@ -276,10 +260,6 @@ func (wc *watchChan) filter(obj runtime.Object) bool {
 	}
 	matched, err := wc.internalPred.Matches(obj)
 	return err == nil && matched
-}
-
-func (wc *watchChan) acceptAll() bool {
-	return wc.internalPred.Empty()
 }
 
 func transformErrorToEvent(err error) *watch.Event {

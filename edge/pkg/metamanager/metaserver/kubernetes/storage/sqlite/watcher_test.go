@@ -73,7 +73,16 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 		t.Fatalf("expected closed watch, got %#v", event)
 	}
 
-	resp, fresh, err := client.ListAndWatch(ctx, key)
+	freshCtx, stopFresh := context.WithCancel(ctx)
+	defer stopFresh()
+	resp, fresh, err := client.ListAndWatch(freshCtx, key)
+	if err == nil {
+		defer func() {
+			stopFresh()
+			for range fresh {
+			}
+		}()
+	}
 	if err != nil || len(*resp.Kvs) != 0 {
 		t.Fatalf("expected a fresh empty snapshot, got %+v, err=%v", resp, err)
 	}
@@ -87,6 +96,17 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 	}
 }
 
+func TestDeletePodRejectsInvalidDNSNames(t *testing.T) {
+	for _, meta := range []metav1.ObjectMeta{
+		{Namespace: "bad.namespace", Name: "pod", UID: "uid"},
+		{Namespace: "default", Name: "bad_name", UID: "uid"},
+	} {
+		if err := imitator.DefaultV2Client.DeletePodByUID(context.Background(), corev1.Pod{ObjectMeta: meta}); err == nil {
+			t.Errorf("accepted invalid Pod key %q/%q", meta.Namespace, meta.Name)
+		}
+	}
+}
+
 func TestPodWatchInvalidationMatchesScope(t *testing.T) {
 	const key = "/core/v1/pods/default/pod"
 	for _, test := range []struct {
@@ -94,6 +114,9 @@ func TestPodWatchInvalidationMatchesScope(t *testing.T) {
 		expires bool
 	}{
 		{key, true},
+		{"/", true},
+		{"/core/v1/pods", true},
+		{"/core/v1/configmaps", false},
 		{"/core/v1/pods/default", true},
 		{"/core/v1/configmaps/default/pod", false},
 		{"/core/v1/pods/other/pod", false},

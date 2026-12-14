@@ -51,7 +51,9 @@ func TriggerPodDeletion(e watch.Event) {
 	trigger(e, true)
 }
 
-// PreparePodWatchInvalidation snapshots matching hooks and returns the delivery function.
+// PreparePodWatchInvalidation must snapshot hooks under the storage write lock to exclude later watches.
+// Invoke after unlocking so delivery cannot block storage. Local cleanup has no authoritative cloud RV
+// for a Deleted event, so matching watches receive 410 and must relist.
 func PreparePodWatchInvalidation(key string) func() {
 	gvr, namespace, name := metaserver.ParseKey(key)
 	hooksLock.RLock()

@@ -267,7 +267,8 @@ func (s *imitator) ListAndWatch(ctx context.Context, key string) (Resp, <-chan w
 	if err != nil {
 		return Resp{}, nil, err
 	}
-	events, err := s.Watch(ctx, key, resp.Revision)
+	const baseQueueSize = 100
+	events, err := s.watchLocked(ctx, key, resp.Revision, baseQueueSize+len(*resp.Kvs))
 	if err != nil {
 		return Resp{}, nil, err
 	}
@@ -296,9 +297,8 @@ func (s *imitator) SetRevision(version interface{}) {
 	}
 }
 
-func (s *imitator) Watch(ctx context.Context, key string, rev uint64) (<-chan watch.Event, error) {
-	const liveQueueSize = 100
-	receiver, wch := watchhook.NewContextChanReceiver(ctx, liveQueueSize)
+func (s *imitator) watchLocked(ctx context.Context, key string, rev uint64, queueSize int) (<-chan watch.Event, error) {
+	receiver, wch := watchhook.NewContextChanReceiver(ctx, key, queueSize)
 	wh, err := watchhook.NewWatchHook(key, rev, receiver)
 	if err != nil {
 		return nil, fmt.Errorf("register watch for %s: %w", key, err)

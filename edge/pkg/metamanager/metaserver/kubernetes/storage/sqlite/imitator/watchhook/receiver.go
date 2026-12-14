@@ -5,6 +5,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/klog/v2"
 )
 
 type Receiver interface {
@@ -25,6 +26,7 @@ func NewChanReceiver(ch chan<- watch.Event) *ChanReceiver {
 }
 
 type contextChanReceiver struct {
+	key     string
 	ctx     context.Context
 	ch      chan watch.Event
 	expired bool
@@ -32,16 +34,17 @@ type contextChanReceiver struct {
 
 // NewContextChanReceiver owns a bounded queue and reserves one slot for a terminal error.
 // The hook serializes Receive calls and must be stopped before the queue is closed.
-func NewContextChanReceiver(ctx context.Context, queueSize int) (Receiver, chan watch.Event) {
+func NewContextChanReceiver(ctx context.Context, key string, queueSize int) (Receiver, chan watch.Event) {
 	ch := make(chan watch.Event, queueSize+1)
-	return &contextChanReceiver{ctx: ctx, ch: ch}, ch
+	return &contextChanReceiver{key: key, ctx: ctx, ch: ch}, ch
 }
 
 func (receiver *contextChanReceiver) Receive(event watch.Event) error {
 	if receiver.expired || receiver.ctx.Err() != nil {
 		return nil
 	}
-	if event.Type != watch.Error && len(receiver.ch) == cap(receiver.ch)-1 {
+	if depth := len(receiver.ch); event.Type != watch.Error && depth == cap(receiver.ch)-1 {
+		klog.V(2).Infof("watch queue full: key=%q depth=%d; expiring watch", receiver.key, depth)
 		status := apierrors.NewResourceExpired("watch queue full; relist required").Status()
 		event = watch.Event{Type: watch.Error, Object: &status}
 	}
