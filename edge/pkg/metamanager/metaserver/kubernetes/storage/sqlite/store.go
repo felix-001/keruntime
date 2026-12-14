@@ -67,7 +67,7 @@ func (s *store) Get(ctx context.Context, key string, opts storage.GetOptions, ob
 }
 
 func (s *store) GetList(ctx context.Context, key string, opts storage.ListOptions, listObj runtime.Object) error {
-	klog.Infof("get a list req, key=%v", key)
+	klog.Infof("get a list req, key=%q", key)
 	listPtr, err := meta.GetItemsPtr(listObj)
 	if err != nil {
 		return err
