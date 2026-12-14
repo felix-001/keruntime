@@ -59,7 +59,7 @@ func (s *imitator) Inject(msg model.Message) {
 	}
 }
 
-//TODO: filter out insert or update req that the obj's rev is smaller than the stored
+// TODO: filter out insert or update req that the obj's rev is smaller than the stored
 func (s *imitator) InsertOrUpdateObj(ctx context.Context, obj runtime.Object) error {
 	key, err := metaserver.KeyFuncObj(obj)
 	if err != nil {
@@ -126,15 +126,14 @@ const maxDeletePodByUIDRetries = 3
 
 // DeletePodByUID deletes the meta_v2 Pod record for pod.Namespace/pod.Name only when
 // the stored Pod's metadata.uid matches pod.UID, then notifies matching WatchHooks.
-// For local deletions without an authoritative ResourceVersion (e.g. 404/UID-mismatch
-// self-healing), it synthesizes a monotonically increasing revision past s.revision+1
-// and advances s.revision so list-then-watch clients receive the Deleted event.
+// Local deletions without a cloud ResourceVersion invalidate matching watches without advancing revision.
 func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 	if pod.Namespace == "" || pod.Name == "" || pod.UID == "" {
 		return fmt.Errorf("pod delete requires namespace, name and metadata.uid")
 	}
 	key := fmt.Sprintf("/core/v1/pods/%s/%s", pod.Namespace, pod.Name)
 	var events []watch.Event
+	var invalidate bool
 
 	if err := func() error {
 		s.lock.Lock()
@@ -164,6 +163,9 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 					continue retry
 				}
 				eventSent = true
+				if pod.ResourceVersion == "" {
+					continue
+				}
 				object := &unstructured.Unstructured{}
 				if err := json.Unmarshal([]byte(record.Value), &object.Object); err != nil {
 					return err
@@ -174,24 +176,15 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 				if object.GetKind() == "" {
 					object.SetKind("Pod")
 				}
-				if pod.ResourceVersion != "" {
-					object.SetResourceVersion(pod.ResourceVersion)
-					if rv, err := s.versioner.ParseResourceVersion(pod.ResourceVersion); err == nil && rv > s.revision {
-						s.revision = rv
-					}
-				} else {
-					// Watchers start from initialRev+1 and filter strictly with hookRV < eventRV.
-					deleteRV := s.revision + 2
-					if record.ResourceVersion+1 > deleteRV {
-						deleteRV = record.ResourceVersion + 1
-					}
-					if storedRV, err := s.versioner.ParseResourceVersion(object.GetResourceVersion()); err == nil && storedRV+1 > deleteRV {
-						deleteRV = storedRV + 1
-					}
-					s.revision = deleteRV
-					object.SetResourceVersion(strconv.FormatUint(deleteRV, 10))
+				object.SetResourceVersion(pod.ResourceVersion)
+				if rv, err := s.versioner.ParseResourceVersion(pod.ResourceVersion); err == nil && rv > s.revision {
+					s.revision = rv
 				}
 				events = append(events, watch.Event{Type: watch.Deleted, Object: object})
+			}
+			if pod.ResourceVersion == "" {
+				invalidate = eventSent || !hasRecords
+				return nil
 			}
 			if !eventSent && !hasRecords {
 				podCopy := pod
@@ -209,14 +202,8 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 				if err := json.Unmarshal(data, &object.Object); err != nil {
 					return err
 				}
-				if podCopy.ResourceVersion != "" {
-					if rv, err := s.versioner.ParseResourceVersion(podCopy.ResourceVersion); err == nil && rv > s.revision {
-						s.revision = rv
-					}
-				} else {
-					deleteRV := s.revision + 2
-					s.revision = deleteRV
-					object.SetResourceVersion(strconv.FormatUint(deleteRV, 10))
+				if rv, err := s.versioner.ParseResourceVersion(podCopy.ResourceVersion); err == nil && rv > s.revision {
+					s.revision = rv
 				}
 				events = append(events, watch.Event{Type: watch.Deleted, Object: object})
 			}
@@ -227,6 +214,9 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 		return err
 	}
 
+	if invalidate {
+		watchhook.InvalidatePodWatches(key)
+	}
 	for _, event := range events {
 		watchhook.TriggerPodDeletion(event)
 	}
@@ -292,7 +282,7 @@ func (s *imitator) SetRevision(version interface{}) {
 
 func (s *imitator) Watch(ctx context.Context, key string, rev uint64) <-chan watch.Event {
 	wch := make(chan watch.Event)
-	receiver := watchhook.NewChanReceiver(wch)
+	receiver := watchhook.NewContextChanReceiver(ctx, wch)
 	wh, err := watchhook.NewWatchHook(key, rev, receiver)
 	if err != nil {
 		klog.Errorf("add hook for %s failed, %v", key, err)

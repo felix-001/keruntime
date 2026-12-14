@@ -1,6 +1,7 @@
 package watchhook
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -15,7 +16,9 @@ func TestTriggerConcurrentWithHookLifecycle(t *testing.T) {
 		defer close(done)
 		for i := 0; i < iterations; i++ {
 			events := make(chan watch.Event, 4)
-			hook, err := NewWatchHook("/core/v1/pods/default/pod", 0, NewChanReceiver(events))
+			ctx, cancel := context.WithCancel(context.Background())
+			hook, err := NewWatchHook("/core/v1/pods/default/pod", 0, NewContextChanReceiver(ctx, events))
+			cancel()
 			if err != nil {
 				t.Errorf("NewWatchHook: %v", err)
 				return

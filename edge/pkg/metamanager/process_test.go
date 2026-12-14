@@ -17,6 +17,7 @@ limitations under the License.
 package metamanager
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1682,7 +1683,7 @@ func TestProcessDeletePodWithoutV2RecordTriggersWatch(t *testing.T) {
 	}
 }
 
-func TestProcessDeletePodLocalCleanupDeliversToListThenWatchClient(t *testing.T) {
+func TestProcessDeletePodLocalCleanupExpiresListThenWatchClient(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	previousDB := dbm.DBAccess
@@ -1711,9 +1712,8 @@ func TestProcessDeletePodLocalCleanupDeliversToListThenWatchClient(t *testing.T)
 	}).AnyTimes()
 	query.EXPECT().Delete().Return(int64(1), nil).Times(3)
 
-	// Simulate watcher.go starting Watch from initialRev + 1 (201) after listing from revision 200.
 	events := make(chan watch.Event, 1)
-	hook, err := watchhook.NewWatchHook("/core/v1/pods/default", 201, watchhook.NewChanReceiver(events))
+	hook, err := watchhook.NewWatchHook("/core/v1/pods/default", 200, watchhook.NewChanReceiver(events))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1730,22 +1730,18 @@ func TestProcessDeletePodLocalCleanupDeliversToListThenWatchClient(t *testing.T)
 	}
 	select {
 	case event := <-events:
-		if event.Type != watch.Deleted {
-			t.Fatalf("event type = %s, want Deleted", event.Type)
+		if event.Type != watch.Error || !apierrors.IsResourceExpired(apierrors.FromObject(event.Object)) {
+			t.Fatalf("expected expired watch, got %#v", event)
 		}
-		object, ok := event.Object.(*unstructured.Unstructured)
-		if !ok || object.GetUID() != "old" {
-			t.Fatalf("unexpected deleted object: %#v", event.Object)
-		}
-		if imitator.DefaultV2Client.GetRevision() <= 201 {
-			t.Fatalf("imitator revision = %d, want > 201", imitator.DefaultV2Client.GetRevision())
+		if got := imitator.DefaultV2Client.GetRevision(); got != 200 {
+			t.Fatalf("imitator revision = %d, want 200", got)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("list-then-watch client missed local cleanup Deleted event")
+		t.Fatal("list-then-watch client missed local cleanup expiry")
 	}
 }
 
-func TestProcessDeletePodWithoutV2RecordLocalCleanupAdvancesRevisionAndDeliversWatch(t *testing.T) {
+func TestProcessDeletePodWithoutV2RecordLocalCleanupPreservesCloudWatch(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	previousDB := dbm.DBAccess
@@ -1788,24 +1784,41 @@ func TestProcessDeletePodWithoutV2RecordLocalCleanupAdvancesRevisionAndDeliversW
 		}
 	}
 
-	var rvs []string
 	for i := 0; i < 2; i++ {
 		select {
 		case event := <-events:
-			obj, ok := event.Object.(*unstructured.Unstructured)
-			if !ok || event.Type != watch.Deleted {
+			if event.Type != watch.Error || !apierrors.IsResourceExpired(apierrors.FromObject(event.Object)) {
 				t.Fatalf("unexpected watch event: %#v", event)
 			}
-			rvs = append(rvs, obj.GetResourceVersion())
 		case <-time.After(time.Second):
-			t.Fatalf("missing fallback deleted watch event %d", i+1)
+			t.Fatalf("missing fallback watch expiry %d", i+1)
 		}
 	}
-	if rvs[0] == "" || rvs[1] == "" || rvs[0] == rvs[1] {
-		t.Fatalf("expected distinct synthesized RVs across consecutive local cleanups, got %v", rvs)
+	const configMaps = "/core/v1/configmaps/default"
+	listed, err := imitator.DefaultV2Client.List(context.Background(), configMaps)
+	if err != nil || listed.Revision != 200 {
+		t.Fatalf("ConfigMap LIST revision = %d, err = %v, want 200", listed.Revision, err)
 	}
-	if imitator.DefaultV2Client.GetRevision() <= 202 {
-		t.Fatalf("imitator revision = %d, want > 202 after two cleanups", imitator.DefaultV2Client.GetRevision())
+	updates := make(chan watch.Event, 1)
+	configWatch, err := watchhook.NewWatchHook(configMaps, listed.Revision, watchhook.NewChanReceiver(updates))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer configWatch.Stop()
+	updated := &unstructured.Unstructured{}
+	updated.SetAPIVersion("v1")
+	updated.SetKind("ConfigMap")
+	updated.SetNamespace("default")
+	updated.SetName("config")
+	updated.SetResourceVersion("201")
+	watchhook.Trigger(watch.Event{Type: watch.Modified, Object: updated})
+	select {
+	case event := <-updates:
+		if event.Type != watch.Modified || event.Object != updated {
+			t.Fatalf("unexpected ConfigMap event: %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ConfigMap watch missed cloud update immediately after LIST")
 	}
 }
 
