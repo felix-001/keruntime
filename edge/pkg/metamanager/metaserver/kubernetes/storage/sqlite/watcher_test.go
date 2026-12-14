@@ -79,7 +79,9 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 	if err == nil {
 		defer func() {
 			stopFresh()
-			for range fresh {
+			// Closing fresh acknowledges that the cancellation goroutine unregistered the hook.
+			if event, open := read(fresh); open {
+				t.Errorf("unexpected event while stopping fresh watch: %#v", event)
 			}
 		}()
 	}
@@ -97,6 +99,10 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 }
 
 func TestDeletePodRejectsInvalidDNSNames(t *testing.T) {
+	previousDB := dbm.DBAccess
+	t.Cleanup(func() { dbm.DBAccess = previousDB })
+	// No calls expected: invalid names must be rejected before touching storage.
+	dbm.DBAccess = beego.NewMockOrmer(gomock.NewController(t))
 	for _, meta := range []metav1.ObjectMeta{
 		{Namespace: "bad.namespace", Name: "pod", UID: "uid"},
 		{Namespace: "default", Name: "bad_name", UID: "uid"},
@@ -114,7 +120,7 @@ func TestPodWatchInvalidationMatchesScope(t *testing.T) {
 		expires bool
 	}{
 		{key, true},
-		{"/", true},
+		{"/", true}, // An empty parsed GVR currently matches all invalidations, including unrelated ones.
 		{"/core/v1/pods", true},
 		{"/core/v1/configmaps", false},
 		{"/core/v1/pods/default", true},

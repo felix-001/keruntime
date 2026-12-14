@@ -2,6 +2,7 @@ package watchhook
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func TestSlowWatchExpiresWithoutBlockingOtherHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(slow.Stop)
-	healthyEvents := make(chan watch.Event, 5)
+	healthyEvents := make(chan watch.Event, 16)
 	healthy, err := NewWatchHook(key, 0, NewChanReceiver(healthyEvents))
 	if err != nil {
 		t.Fatal(err)
@@ -75,10 +76,10 @@ func TestSlowWatchExpiresWithoutBlockingOtherHooks(t *testing.T) {
 		t.Fatal("slow watch blocked dispatch")
 	}
 	if cap(slowEvents) != 4 || len(slowEvents) != 4 || len(healthyEvents) != 5 {
-		t.Fatalf("unexpected queue lengths: slow=%d, healthy=%d", len(slowEvents), len(healthyEvents))
+		t.Fatalf("unexpected queues: slow len=%d cap=%d, healthy len=%d", len(slowEvents), cap(slowEvents), len(healthyEvents))
 	}
 	for i, want := range events {
-		if <-healthyEvents != want || (i < 3 && <-slowEvents != want) {
+		if !reflect.DeepEqual(<-healthyEvents, want) || (i < 3 && !reflect.DeepEqual(<-slowEvents, want)) {
 			t.Fatalf("missing or out-of-order event %d", i)
 		}
 	}

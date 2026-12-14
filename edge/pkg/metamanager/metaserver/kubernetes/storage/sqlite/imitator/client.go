@@ -28,8 +28,9 @@ type Client interface {
 	Inject(msg model.Message)
 	InsertOrUpdateObj(ctx context.Context, obj runtime.Object) error
 	DeleteObj(ctx context.Context, obj runtime.Object) error
-	// DeletePodByUID preserves mismatched records. A cloud deletion may dispatch Deleted even
-	// without a stored record; local cleanup expires matching watches only when it removes a record.
+	// DeletePodByUID requires a DNS1123 label namespace, a DNS1123 subdomain name and a nonempty UID.
+	// It preserves UID-mismatched records and never advances revision. Cloud deletion may dispatch
+	// Deleted without a record; local cleanup expires watches only when it removes a matching record.
 	DeletePodByUID(ctx context.Context, pod corev1.Pod) error
 
 	GetRevision() uint64

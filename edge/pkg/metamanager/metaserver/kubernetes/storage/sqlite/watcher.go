@@ -189,7 +189,7 @@ func (wc *watchChan) startWatching(watchClosedCh chan struct{}) {
 	close(watchClosedCh)
 }
 
-// processEvent processes events from etcd watcher and sends results to resultChan.
+// processEvent filters SQLite watch events and forwards results to resultChan.
 func (wc *watchChan) processEvent(wg *sync.WaitGroup) {
 	defer wg.Done()
 
@@ -222,7 +222,7 @@ func (wc *watchChan) processEvent(wg *sync.WaitGroup) {
 			case hasBeenAdded && matched:
 				//It has been added and is not dropped. Continue
 			case !hasBeenAdded && !matched:
-				//It has been added and is not dropped. Continue
+				// The object was never visible to this watch; drop it.
 				klog.V(4).Infof("[apiservelite-watchChan]drop event: %v", e)
 				continue
 			case !hasBeenAdded && matched && res.Type == watch.Modified:

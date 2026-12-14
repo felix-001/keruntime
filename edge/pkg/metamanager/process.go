@@ -422,8 +422,7 @@ func (m *metaManager) processDelete(message model.Message) {
 		sendToCloud(&message)
 		return
 	}
-	// Pod deletions bypass Inject so meta_v2 removal is UID-guarded inside processDeletePodDB
-	// via imitator.DefaultV2Client.DeletePodByUID.
+	// Only the singular "pod" resource bypasses Inject for UID-guarded meta_v2 deletion.
 	if resType != model.ResourceTypePod {
 		imitator.DefaultV2Client.Inject(message)
 	}

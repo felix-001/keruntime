@@ -125,9 +125,7 @@ func (s *imitator) DeleteObj(ctx context.Context, obj runtime.Object) error {
 
 const maxDeletePodByUIDRetries = 3
 
-// DeletePodByUID deletes the meta_v2 Pod record for pod.Namespace/pod.Name only when
-// the stored Pod's metadata.uid matches pod.UID, then notifies matching WatchHooks.
-// Local deletions without a cloud ResourceVersion invalidate matching watches without advancing revision.
+// DeletePodByUID implements Client.DeletePodByUID, including its validation and revision guarantees.
 func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 	if pod.Namespace == "" || pod.Name == "" || pod.UID == "" {
 		return fmt.Errorf("pod delete requires namespace, name and metadata.uid")
@@ -268,7 +266,13 @@ func (s *imitator) ListAndWatch(ctx context.Context, key string) (Resp, <-chan w
 		return Resp{}, nil, err
 	}
 	const baseQueueSize = 100
-	events, err := s.watchLocked(ctx, key, resp.Revision, baseQueueSize+len(*resp.Kvs))
+	const maxQueueSize = 8192
+	// Allow a snapshot-sized burst during initial delivery, but bound the slots per watch.
+	queueSize := maxQueueSize
+	if rows := len(*resp.Kvs); rows < maxQueueSize-baseQueueSize {
+		queueSize = baseQueueSize + rows
+	}
+	events, err := s.watchLocked(ctx, key, resp.Revision, queueSize)
 	if err != nil {
 		return Resp{}, nil, err
 	}
@@ -297,6 +301,8 @@ func (s *imitator) SetRevision(version interface{}) {
 	}
 }
 
+// watchLocked requires the caller to retain s.lock from listLocked through registration:
+// otherwise local cleanup can invalidate existing hooks after the snapshot but before this hook exists.
 func (s *imitator) watchLocked(ctx context.Context, key string, rev uint64, queueSize int) (<-chan watch.Event, error) {
 	receiver, wch := watchhook.NewContextChanReceiver(ctx, key, queueSize)
 	wh, err := watchhook.NewWatchHook(key, rev, receiver)
