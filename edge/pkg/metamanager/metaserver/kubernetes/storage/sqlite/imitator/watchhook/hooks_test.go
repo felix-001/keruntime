@@ -75,6 +75,7 @@ func TestSlowWatchExpiresWithoutBlockingOtherHooks(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("slow watch blocked dispatch")
 	}
+	// Three live events plus one reserved slot for the terminal error.
 	if cap(slowEvents) != 4 || len(slowEvents) != 4 || len(healthyEvents) != 5 {
 		t.Fatalf("unexpected queues: slow len=%d cap=%d, healthy len=%d", len(slowEvents), cap(slowEvents), len(healthyEvents))
 	}

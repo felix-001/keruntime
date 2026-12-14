@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,7 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 	defer stopFresh()
 	resp, fresh, err := client.ListAndWatch(freshCtx, key)
 	if err == nil {
+		// Run before the parent's deferred cancel: read uses the parent deadline to bound the drain.
 		defer func() {
 			stopFresh()
 			// Closing fresh acknowledges that the cancellation goroutine unregistered the hook.
@@ -98,18 +100,35 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 	}
 }
 
-func TestDeletePodRejectsInvalidDNSNames(t *testing.T) {
+func TestDeletePodValidatesKeyBeforeStorage(t *testing.T) {
 	previousDB := dbm.DBAccess
 	t.Cleanup(func() { dbm.DBAccess = previousDB })
-	// No calls expected: invalid names must be rejected before touching storage.
-	dbm.DBAccess = beego.NewMockOrmer(gomock.NewController(t))
-	for _, meta := range []metav1.ObjectMeta{
-		{Namespace: "bad.namespace", Name: "pod", UID: "uid"},
-		{Namespace: "default", Name: "bad_name", UID: "uid"},
+	ctrl := gomock.NewController(t)
+	ormer := beego.NewMockOrmer(ctrl)
+	dbm.DBAccess = ormer
+	const missing = "pod delete requires namespace, name and metadata.uid"
+	for _, test := range []struct {
+		meta   metav1.ObjectMeta
+		prefix string
+	}{
+		{metav1.ObjectMeta{Name: "pod", UID: "uid"}, missing},
+		{metav1.ObjectMeta{Namespace: "default", UID: "uid"}, missing},
+		{metav1.ObjectMeta{Namespace: "default", Name: "pod"}, missing},
+		{metav1.ObjectMeta{Namespace: "bad.namespace", Name: "pod", UID: "uid"}, "invalid pod delete namespace"},
+		{metav1.ObjectMeta{Namespace: "default", Name: "bad_name", UID: "uid"}, "invalid pod delete name"},
 	} {
-		if err := imitator.DefaultV2Client.DeletePodByUID(context.Background(), corev1.Pod{ObjectMeta: meta}); err == nil {
-			t.Errorf("accepted invalid Pod key %q/%q", meta.Namespace, meta.Name)
+		err := imitator.DefaultV2Client.DeletePodByUID(context.Background(), corev1.Pod{ObjectMeta: test.meta})
+		if err == nil || !strings.HasPrefix(err.Error(), test.prefix) {
+			t.Errorf("delete %q/%q UID %q: got %v, want prefix %q", test.meta.Namespace, test.meta.Name, test.meta.UID, err, test.prefix)
 		}
+	}
+	query := beego.NewMockQuerySeter(ctrl)
+	ormer.EXPECT().QueryTable(v2.NewMetaTableName).Return(query)
+	query.EXPECT().Filter("key", "/core/v1/pods/default/pod.with.dots").Return(query)
+	query.EXPECT().All(gomock.Any()).Return(int64(0), nil)
+	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "pod.with.dots", UID: "uid"}}
+	if err := imitator.DefaultV2Client.DeletePodByUID(context.Background(), pod); err != nil {
+		t.Fatalf("valid pod subdomain: %v", err)
 	}
 }
 

@@ -27,6 +27,7 @@ type Client interface {
 	// Inject the msg to the backend storage
 	Inject(msg model.Message)
 	InsertOrUpdateObj(ctx context.Context, obj runtime.Object) error
+	// DeleteObj deletes by object key without checking the stored UID.
 	DeleteObj(ctx context.Context, obj runtime.Object) error
 	// DeletePodByUID requires a DNS1123 label namespace, a DNS1123 subdomain name and a nonempty UID.
 	// It preserves UID-mismatched records and never advances revision. Cloud deletion may dispatch
@@ -41,6 +42,7 @@ type Client interface {
 	Get(ctx context.Context, key string) (Resp, error)
 	// ListAndWatch reads the snapshot and registers the hook atomically with respect to local Pod cleanup.
 	// Errors returned here indicate setup failure; after registration, failures arrive as watch.Error events.
+	// Even during initial delivery, exceeding the 8192-event backlog cap requires a relist (410).
 	ListAndWatch(ctx context.Context, key string) (Resp, <-chan watch.Event, error)
 }
 

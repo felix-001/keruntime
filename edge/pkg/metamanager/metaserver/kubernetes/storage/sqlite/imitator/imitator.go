@@ -247,7 +247,7 @@ func (s *imitator) listLocked(key string) (Resp, error) {
 	//if name != NullName {
 	//	return Resp{}, fmt.Errorf("dao client list must not have resource name")
 	//}
-	klog.Infof("%v,%v,%v", gvr, ns, name)
+	klog.Infof("list gvr=%q namespace=%q name=%q", gvr.String(), ns, name)
 	var resp Resp
 	results, err := v2.RawMetaByGVRNN(gvr, ns, name)
 	resp.Revision = s.revision
@@ -265,18 +265,22 @@ func (s *imitator) ListAndWatch(ctx context.Context, key string) (Resp, <-chan w
 	if err != nil {
 		return Resp{}, nil, err
 	}
-	const baseQueueSize = 100
-	const maxQueueSize = 8192
-	// Allow a snapshot-sized burst during initial delivery, but bound the slots per watch.
-	queueSize := maxQueueSize
-	if rows := len(*resp.Kvs); rows < maxQueueSize-baseQueueSize {
-		queueSize = baseQueueSize + rows
-	}
-	events, err := s.watchLocked(ctx, key, resp.Revision, queueSize)
+	events, err := s.watchLocked(ctx, key, resp.Revision, watchQueueSize(len(*resp.Kvs)))
 	if err != nil {
 		return Resp{}, nil, err
 	}
 	return resp, events, nil
+}
+
+// watchQueueSize allows a snapshot-sized burst plus headroom until the cap is reached.
+// More than 8192 pending live events during initial delivery still force a 410 and relist.
+func watchQueueSize(rows int) int {
+	const baseQueueSize = 100
+	const maxQueueSize = 8192
+	if rows >= maxQueueSize-baseQueueSize {
+		return maxQueueSize
+	}
+	return baseQueueSize + rows
 }
 
 func (s *imitator) GetRevision() uint64 {
@@ -302,7 +306,8 @@ func (s *imitator) SetRevision(version interface{}) {
 }
 
 // watchLocked requires the caller to retain s.lock from listLocked through registration:
-// otherwise local cleanup can invalidate existing hooks after the snapshot but before this hook exists.
+// otherwise a new hook can miss the invalidation for a Pod still in its snapshot,
+// leaving the client with a deleted Pod until its next list.
 func (s *imitator) watchLocked(ctx context.Context, key string, rev uint64, queueSize int) (<-chan watch.Event, error) {
 	receiver, wch := watchhook.NewContextChanReceiver(ctx, key, queueSize)
 	wh, err := watchhook.NewWatchHook(key, rev, receiver)

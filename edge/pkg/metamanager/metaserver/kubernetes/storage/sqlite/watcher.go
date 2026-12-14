@@ -189,7 +189,8 @@ func (wc *watchChan) startWatching(watchClosedCh chan struct{}) {
 	close(watchClosedCh)
 }
 
-// processEvent filters SQLite watch events and forwards results to resultChan.
+// processEvent translates selector transitions into Added or Deleted and forwards matching events.
+// A watch.Error is forwarded before canceling the watch.
 func (wc *watchChan) processEvent(wg *sync.WaitGroup) {
 	defer wg.Done()
 
