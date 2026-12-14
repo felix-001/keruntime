@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/watch"
 )
@@ -15,15 +16,16 @@ func TestTriggerConcurrentWithHookLifecycle(t *testing.T) {
 	go func() {
 		defer close(done)
 		for i := 0; i < iterations; i++ {
-			events := make(chan watch.Event, 4)
 			ctx, cancel := context.WithCancel(context.Background())
-			hook, err := NewWatchHook("/core/v1/pods/default/pod", 0, NewContextChanReceiver(ctx, events))
-			cancel()
+			receiver, events := NewContextChanReceiver(ctx, 4)
+			hook, err := NewWatchHook("/core/v1/pods/default/pod", 0, receiver)
 			if err != nil {
+				cancel()
 				t.Errorf("NewWatchHook: %v", err)
 				return
 			}
 			hook.Stop()
+			cancel()
 			close(events)
 		}
 	}()
@@ -36,6 +38,48 @@ func TestTriggerConcurrentWithHookLifecycle(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("hook lifecycle did not complete")
+	}
+}
+
+func TestSlowWatchExpiresWithoutBlockingOtherHooks(t *testing.T) {
+	const key = "/core/v1/pods/default/pod"
+	receiver, slowEvents := NewContextChanReceiver(context.Background(), 1)
+	slow, err := NewWatchHook(key, 0, receiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(slow.Stop)
+	healthyEvents := make(chan watch.Event, 3)
+	healthy, err := NewWatchHook(key, 0, NewChanReceiver(healthyEvents))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(healthy.Stop)
+	first := watch.Event{Type: watch.Added, Object: podObject("uid", "300")}
+	second := watch.Event{Type: watch.Modified, Object: podObject("uid", "301")}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Trigger(first)
+		Trigger(second)
+		PreparePodWatchInvalidation(key)()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("slow watch blocked dispatch")
+	}
+	if len(slowEvents) != 2 || len(healthyEvents) != 3 {
+		t.Fatalf("unexpected queue lengths: slow=%d, healthy=%d", len(slowEvents), len(healthyEvents))
+	}
+	if event := <-slowEvents; event != first {
+		t.Fatalf("unexpected first event: %#v", event)
+	}
+	if event := <-slowEvents; event.Type != watch.Error || !apierrors.IsResourceExpired(apierrors.FromObject(event.Object)) {
+		t.Fatalf("expected queue overflow to expire watch, got %#v", event)
+	}
+	if <-healthyEvents != first || <-healthyEvents != second {
+		t.Fatal("healthy watch did not receive both live events in order")
 	}
 }
 

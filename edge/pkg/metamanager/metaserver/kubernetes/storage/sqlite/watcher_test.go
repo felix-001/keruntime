@@ -15,7 +15,7 @@ import (
 
 	"github.com/kubeedge/kubeedge/edge/mocks/beego"
 	"github.com/kubeedge/kubeedge/edge/pkg/common/dbm"
-	"github.com/kubeedge/kubeedge/edge/pkg/metamanager/dao/v2"
+	v2 "github.com/kubeedge/kubeedge/edge/pkg/metamanager/dao/v2"
 	"github.com/kubeedge/kubeedge/edge/pkg/metamanager/metaserver/kubernetes/storage/sqlite/imitator"
 	"github.com/kubeedge/kubeedge/edge/pkg/metamanager/metaserver/kubernetes/storage/sqlite/imitator/watchhook"
 )
@@ -34,11 +34,11 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 	query.EXPECT().All(gomock.Any()).DoAndReturn(func(target interface{}, _ ...string) (int64, error) {
 		*target.(*[]v2.MetaV2) = records
 		return int64(len(records)), nil
-	}).Times(4)
+	}).AnyTimes()
 	query.EXPECT().Delete().DoAndReturn(func() (int64, error) {
 		records = nil
 		return 1, nil
-	})
+	}).Times(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -77,19 +77,13 @@ func TestWatchLocalPodCleanup(t *testing.T) {
 	if err != nil || len(*resp.Kvs) != 0 {
 		t.Fatalf("expected a fresh empty snapshot, got %+v, err=%v", resp, err)
 	}
-	// Read concurrently: a regression notifying the new hook must not block cleanup.
-	deleted := make(chan error, 1)
-	go func() { deleted <- client.DeletePodByUID(ctx, pod) }()
+	if err := client.DeletePodByUID(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
 	select {
-	case err := <-deleted:
-		if err != nil {
-			t.Fatal(err)
-		}
 	case event := <-fresh:
-		<-deleted
 		t.Fatalf("repeated cleanup invalidated a fresh watch: %#v", event)
-	case <-ctx.Done():
-		t.Fatal("repeated cleanup blocked")
+	default:
 	}
 }
 

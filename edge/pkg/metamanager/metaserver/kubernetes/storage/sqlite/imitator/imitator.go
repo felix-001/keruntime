@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/storage"
 	"k8s.io/klog/v2"
@@ -131,6 +132,12 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 	if pod.Namespace == "" || pod.Name == "" || pod.UID == "" {
 		return fmt.Errorf("pod delete requires namespace, name and metadata.uid")
 	}
+	if errs := validation.IsDNS1123Label(pod.Namespace); len(errs) != 0 {
+		return fmt.Errorf("invalid pod delete namespace %q: %s", pod.Namespace, strings.Join(errs, "; "))
+	}
+	if errs := validation.IsDNS1123Subdomain(pod.Name); len(errs) != 0 {
+		return fmt.Errorf("invalid pod delete name %q: %s", pod.Name, strings.Join(errs, "; "))
+	}
 	key := fmt.Sprintf("/core/v1/pods/%s/%s", pod.Namespace, pod.Name)
 	var events []watch.Event
 	var invalidate func()
@@ -177,9 +184,6 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 					object.SetKind("Pod")
 				}
 				object.SetResourceVersion(pod.ResourceVersion)
-				if rv, err := s.versioner.ParseResourceVersion(pod.ResourceVersion); err == nil && rv > s.revision {
-					s.revision = rv
-				}
 				events = append(events, watch.Event{Type: watch.Deleted, Object: object})
 			}
 			if pod.ResourceVersion == "" {
@@ -190,12 +194,8 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 			}
 			if !eventSent && !hasRecords {
 				podCopy := pod
-				if podCopy.APIVersion == "" {
-					podCopy.APIVersion = "v1"
-				}
-				if podCopy.Kind == "" {
-					podCopy.Kind = "Pod"
-				}
+				podCopy.APIVersion = "v1"
+				podCopy.Kind = "Pod"
 				data, err := json.Marshal(&podCopy)
 				if err != nil {
 					return err
@@ -203,9 +203,6 @@ func (s *imitator) DeletePodByUID(ctx context.Context, pod corev1.Pod) error {
 				object := &unstructured.Unstructured{}
 				if err := json.Unmarshal(data, &object.Object); err != nil {
 					return err
-				}
-				if rv, err := s.versioner.ParseResourceVersion(podCopy.ResourceVersion); err == nil && rv > s.revision {
-					s.revision = rv
 				}
 				events = append(events, watch.Event{Type: watch.Deleted, Object: object})
 			}
@@ -270,7 +267,11 @@ func (s *imitator) ListAndWatch(ctx context.Context, key string) (Resp, <-chan w
 	if err != nil {
 		return Resp{}, nil, err
 	}
-	return resp, s.Watch(ctx, key, resp.Revision), nil
+	events, err := s.Watch(ctx, key, resp.Revision)
+	if err != nil {
+		return Resp{}, nil, err
+	}
+	return resp, events, nil
 }
 
 func (s *imitator) GetRevision() uint64 {
@@ -295,13 +296,12 @@ func (s *imitator) SetRevision(version interface{}) {
 	}
 }
 
-func (s *imitator) Watch(ctx context.Context, key string, rev uint64) <-chan watch.Event {
-	wch := make(chan watch.Event)
-	receiver := watchhook.NewContextChanReceiver(ctx, wch)
+func (s *imitator) Watch(ctx context.Context, key string, rev uint64) (<-chan watch.Event, error) {
+	const liveQueueSize = 100
+	receiver, wch := watchhook.NewContextChanReceiver(ctx, liveQueueSize)
 	wh, err := watchhook.NewWatchHook(key, rev, receiver)
 	if err != nil {
-		klog.Errorf("add hook for %s failed, %v", key, err)
-		return nil
+		return nil, fmt.Errorf("register watch for %s: %w", key, err)
 	}
 
 	go func() {
@@ -309,7 +309,7 @@ func (s *imitator) Watch(ctx context.Context, key string, rev uint64) <-chan wat
 		wh.Stop()
 		close(wch)
 	}()
-	return wch
+	return wch, nil
 }
 
 // Event transform the message to watch.event

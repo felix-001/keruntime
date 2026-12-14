@@ -29,7 +29,7 @@ type Client interface {
 	InsertOrUpdateObj(ctx context.Context, obj runtime.Object) error
 	DeleteObj(ctx context.Context, obj runtime.Object) error
 	// DeletePodByUID removes a Pod record from meta_v2 only when its stored UID matches pod.UID
-	// and dispatches the corresponding watch.Deleted event under imitator's revision contract.
+	// and dispatches Deleted for a cloud RV or expires matching watches for a local deletion without one.
 	DeletePodByUID(ctx context.Context, pod corev1.Pod) error
 
 	GetRevision() uint64
@@ -38,8 +38,9 @@ type Client interface {
 	// This set of functions for upper storage
 	List(ctx context.Context, key string) (Resp, error)
 	Get(ctx context.Context, key string) (Resp, error)
+	// ListAndWatch reads the snapshot and registers the hook atomically with respect to local Pod cleanup.
 	ListAndWatch(ctx context.Context, key string) (Resp, <-chan watch.Event, error)
-	Watch(ctx context.Context, key string, ResourceVersion uint64) <-chan watch.Event
+	Watch(ctx context.Context, key string, ResourceVersion uint64) (<-chan watch.Event, error)
 }
 
 type Resp struct {

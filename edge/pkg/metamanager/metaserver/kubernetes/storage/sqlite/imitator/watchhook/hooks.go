@@ -116,7 +116,7 @@ func trigger(e watch.Event, allowUIDFallback bool) {
 			rev, err := etcd3.Versioner.ParseResourceVersion(accessor.GetResourceVersion())
 			if err != nil {
 				klog.Errorf("failed to parse resource version, %v", err)
-				return
+				continue
 			}
 			compRev = hook.GetResourceVersion() < rev
 		}

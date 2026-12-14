@@ -22,7 +22,6 @@ package sqlite
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 
@@ -54,7 +53,6 @@ type watcher struct {
 type watchChan struct {
 	watcher           *watcher
 	key               string
-	initialRev        int64
 	recursive         bool
 	internalPred      storage.SelectionPredicate
 	ctx               context.Context
@@ -80,8 +78,7 @@ func (wc *watchChan) Receive(e watch.Event) error {
 }
 
 // Watch watches on a key and returns a watch.Interface that transfers relevant notifications.
-// If rev is zero, it returns the existing objects followed by events newer than the LIST revision.
-// If rev is non-zero, it will watch events happened after given revision.
+// It returns existing objects followed by events newer than the LIST revision; rev is ignored.
 // If recursive is false, it watches on given key.
 // If recursive is true, it watches any children and directories under the key, excluding the root key itself.
 // pred must be non-nil. Only if pred matches the change, it will be returned.
@@ -89,18 +86,16 @@ func (w *watcher) Watch(ctx context.Context, key string, rev int64, recursive bo
 	// TODO: support rev != 0
 	if rev != 0 {
 		klog.Warningf("base storage now only support rev == 0, but get rev == %v, force set to 0!", rev)
-		rev = 0
 	}
-	wc := w.createWatchChan(ctx, key, rev, recursive, pred)
+	wc := w.createWatchChan(ctx, key, recursive, pred)
 	go wc.run()
 	return wc, nil
 }
 
-func (w *watcher) createWatchChan(ctx context.Context, key string, rev int64, recursive bool, pred storage.SelectionPredicate) *watchChan {
+func (w *watcher) createWatchChan(ctx context.Context, key string, recursive bool, pred storage.SelectionPredicate) *watchChan {
 	wc := &watchChan{
 		watcher:           w,
 		key:               key,
-		initialRev:        rev,
 		recursive:         recursive,
 		internalPred:      pred,
 		incomingEventChan: make(chan *watch.Event, incomingBufSize),
@@ -194,29 +189,19 @@ func logWatchChannelErr(err error) {
 	}
 }
 
-// startWatching does:
-// - get current objects if initialRev=0; set initialRev to current rev
-// - watch on given key and send events to process.
+// startWatching enqueues the LIST snapshot before consuming live events.
 func (wc *watchChan) startWatching(watchClosedCh chan struct{}) {
-	klog.Infof("start watching, rev:%v", wc.initialRev)
-	var liveEvents <-chan watch.Event
-	if wc.initialRev == 0 {
-		resp, events, err := wc.watcher.client.ListAndWatch(wc.ctx, wc.key)
-		if err != nil {
-			klog.Errorf("failed to sync with latest state: %v", err)
-			wc.sendError(err)
-			return
-		}
-		liveEvents = events
-		wc.sendInitialEvents(resp)
-	} else {
-		liveEvents = wc.watcher.client.Watch(wc.ctx, wc.key, uint64(wc.initialRev))
+	resp, liveEvents, err := wc.watcher.client.ListAndWatch(wc.ctx, wc.key)
+	if err != nil {
+		klog.Errorf("failed to sync with latest state: %v", err)
+		wc.sendError(err)
+		return
 	}
+	wc.sendInitialEvents(resp)
 	for wres := range liveEvents {
 		event := wres
 		wc.sendEvent(&event)
 	}
-	wc.sendError(fmt.Errorf("stop to watch sqlite/meta_v2"))
 	close(watchClosedCh)
 }
 

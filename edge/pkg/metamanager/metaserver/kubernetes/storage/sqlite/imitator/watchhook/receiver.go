@@ -3,6 +3,7 @@ package watchhook
 import (
 	"context"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
@@ -10,22 +11,41 @@ type Receiver interface {
 	Receive(event watch.Event) error
 }
 type ChanReceiver struct {
-	ch   chan<- watch.Event
-	done <-chan struct{}
+	ch chan<- watch.Event
 }
 
 func (hc *ChanReceiver) Receive(event watch.Event) error {
-	select {
-	case <-hc.done:
-	case hc.ch <- event:
-	}
+	hc.ch <- event
 	return nil
 }
 
+// NewChanReceiver sends synchronously, without a buffer or cancellation of its own.
 func NewChanReceiver(ch chan<- watch.Event) *ChanReceiver {
 	return &ChanReceiver{ch: ch}
 }
 
-func NewContextChanReceiver(ctx context.Context, ch chan<- watch.Event) *ChanReceiver {
-	return &ChanReceiver{ch: ch, done: ctx.Done()}
+type contextChanReceiver struct {
+	ctx     context.Context
+	ch      chan watch.Event
+	expired bool
+}
+
+// NewContextChanReceiver owns a bounded queue and reserves one slot for a terminal error.
+// The hook serializes Receive calls and must be stopped before the queue is closed.
+func NewContextChanReceiver(ctx context.Context, queueSize int) (Receiver, chan watch.Event) {
+	ch := make(chan watch.Event, queueSize+1)
+	return &contextChanReceiver{ctx: ctx, ch: ch}, ch
+}
+
+func (receiver *contextChanReceiver) Receive(event watch.Event) error {
+	if receiver.expired || receiver.ctx.Err() != nil {
+		return nil
+	}
+	if event.Type != watch.Error && len(receiver.ch) == cap(receiver.ch)-1 {
+		status := apierrors.NewResourceExpired("watch queue full; relist required").Status()
+		event = watch.Event{Type: watch.Error, Object: &status}
+	}
+	receiver.expired = event.Type == watch.Error
+	receiver.ch <- event
+	return nil
 }

@@ -1638,6 +1638,7 @@ func TestProcessDeletePodWithoutV2RecordTriggersWatch(t *testing.T) {
 	defer func() { dbm.DBAccess = previousDB }()
 	previousRev := imitator.DefaultV2Client.GetRevision()
 	defer imitator.DefaultV2Client.SetRevision(previousRev)
+	imitator.DefaultV2Client.SetRevision(uint64(200))
 	ormer := beego.NewMockOrmer(mockCtrl)
 	query := beego.NewMockQuerySeter(mockCtrl)
 	dbm.DBAccess = ormer
@@ -1662,14 +1663,17 @@ func TestProcessDeletePodWithoutV2RecordTriggersWatch(t *testing.T) {
 	defer hook.Stop()
 
 	pod := &v1.Pod{
-		// Deliberately omit TypeMeta to verify fallback populates apiVersion/kind.
-		ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "default", UID: "uid", ResourceVersion: "300"},
+		TypeMeta:   metav1.TypeMeta{APIVersion: "other.example/v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "default", UID: "uid", ResourceVersion: "18446744073709551615"},
 		Spec:       v1.PodSpec{NodeName: "edge"},
 	}
 	message := model.NewMessage("").BuildRouter(ModuleNameController, modules.MetaGroup,
 		"default/pod/pod", model.DeleteOperation).FillBody(pod)
 	if err := processDeletePodDB(*message); err != nil {
 		t.Fatalf("processDeletePodDB: %v", err)
+	}
+	if got := imitator.DefaultV2Client.GetRevision(); got != 200 {
+		t.Fatalf("imitator revision = %d, want 200", got)
 	}
 	select {
 	case event := <-events:
