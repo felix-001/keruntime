@@ -231,8 +231,15 @@ func WaitForPodsRunning(c clientset.Interface, podList *v1.PodList, timeout time
 
 	// run controller
 	podChan := make(chan struct{})
-	go controller.Run(podChan)
-	defer close(podChan)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		controller.Run(podChan)
+	}()
+	defer func() {
+		close(podChan)
+		<-done
+	}()
 
 	// wait for a signal or timeout
 	select {
