@@ -188,41 +188,44 @@ func WaitForPodsRunning(c clientset.Interface, podList *v1.PodList, timeout time
 	}
 
 	// define signal
-	signal := make(chan struct{})
+	signal := make(chan struct{}, 1)
 
 	// define list watcher
 	listWatcher := cache.NewListWatchFromClient(c.CoreV1().RESTClient(), "pods", v1.NamespaceAll, fields.Everything())
 
-	// new controller
+	observe := func(newObj interface{}) {
+		// check update obj
+		p, ok := newObj.(*v1.Pod)
+		if !ok {
+			Fatalf("Failed to cast observed object to pod")
+		}
+
+		// calculate the pods in running status
+		count := 0
+		for i := range podList.Items {
+			// update pod status in podList
+			if podList.Items[i].Namespace == p.Namespace && podList.Items[i].Name == p.Name {
+				Infof("PodName: %s PodStatus: %s", p.Name, p.Status.Phase)
+				podList.Items[i].Status = p.Status
+			}
+			// check if the pod is in running status
+			if podList.Items[i].Status.Phase == v1.PodRunning {
+				count++
+			}
+		}
+
+		// send an end signal when all pods are in running status
+		if len(podList.Items) == count {
+			select {
+			case signal <- struct{}{}:
+			default:
+			}
+		}
+	}
 	_, controller := cache.NewInformer(listWatcher, &v1.Pod{}, 0,
 		cache.ResourceEventHandlerFuncs{
-			// receive update events
-			UpdateFunc: func(oldObj, newObj interface{}) {
-				// check update obj
-				p, ok := newObj.(*v1.Pod)
-				if !ok {
-					Fatalf("Failed to cast observed object to pod")
-				}
-
-				// calculate the pods in running status
-				count := 0
-				for i := range podList.Items {
-					// update pod status in podList
-					if podList.Items[i].Name == p.Name {
-						Infof("PodName: %s PodStatus: %s", p.Name, p.Status.Phase)
-						podList.Items[i].Status = p.Status
-					}
-					// check if the pod is in running status
-					if podList.Items[i].Status.Phase == v1.PodRunning {
-						count++
-					}
-				}
-
-				// send an end signal when all pods are in running status
-				if len(podList.Items) == count {
-					signal <- struct{}{}
-				}
-			},
+			AddFunc:    observe,
+			UpdateFunc: func(_, newObj interface{}) { observe(newObj) },
 		},
 	)
 
