@@ -107,6 +107,10 @@ type NodeSession struct {
 	checkpointACKs    chan onDemandAck
 	checkpointDeletes chan onDemandAck
 	checkpointRetries map[string]preparationRetry
+
+	// Only the session's single ACK worker accesses this map. Replays use
+	// a separate queue key and do not advance the durable checkpoint.
+	podReplayFloor map[string]uint64 // minimum allowed workload RV by Pod UID
 }
 
 func NewNodeSession(
@@ -358,6 +362,12 @@ func (ns *NodeSession) syncAckMessage() (bool, error) {
 		return true, fmt.Errorf("AckMessageQueue for node %s has shutdown", ns.nodeID)
 	}
 	defer ns.nodeMessagePool.AckMessageQueue.Done(key)
+	switch replay := key.(type) {
+	case PodReadinessReplay:
+		return ns.sendPodReadinessReplay(replay)
+	case PodTerminationReplay:
+		return ns.sendPodTerminationReplay(replay)
+	}
 
 	msg, err := ns.nodeMessagePool.GetAckMessage(key.(string))
 	if err != nil {
@@ -375,6 +385,7 @@ func (ns *NodeSession) syncAckMessage() (bool, error) {
 			return false, nil
 		}
 		if err == nil && msg.GetOperation() == beehivemodel.DeleteOperation {
+			delete(ns.podReplayFloor, key.(string))
 			ns.nodeMessagePool.DropAckMessageIfCurrent(key.(string), msg)
 		}
 	} else {
@@ -422,6 +433,10 @@ func (ns *NodeSession) writeWithAck(msg *beehivemodel.Message, beforeWrite func(
 // writeWithAckGuard separates admission checks that must be ordered with
 // the actual transport write from preparation that may wait on rate tokens.
 func (ns *NodeSession) writeWithAckGuard(msg *beehivemodel.Message, beforeWrite func(context.Context) error, atWrite func() error, attempts int) error {
+	return ns.writeWithAckTimeout(msg, beforeWrite, atWrite, attempts, sendRetryInterval)
+}
+
+func (ns *NodeSession) writeWithAckTimeout(msg *beehivemodel.Message, beforeWrite func(context.Context) error, atWrite func() error, attempts int, timeout time.Duration) error {
 	ackChan := make(chan struct{})
 	ns.ackMessageCache.Store(msg.GetID(), ackChan)
 	defer ns.ackMessageCache.Delete(msg.GetID())
@@ -450,9 +465,9 @@ func (ns *NodeSession) writeWithAckGuard(msg *beehivemodel.Message, beforeWrite 
 			return err
 		}
 		if timer == nil {
-			timer = time.NewTimer(sendRetryInterval)
+			timer = time.NewTimer(timeout)
 		} else {
-			timer.Reset(sendRetryInterval)
+			timer.Reset(timeout)
 		}
 		select {
 		case <-ackChan:

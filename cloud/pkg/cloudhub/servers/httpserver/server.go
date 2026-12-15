@@ -19,6 +19,7 @@ package httpserver
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -28,6 +29,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/emicklei/go-restful"
 	"github.com/golang-jwt/jwt"
@@ -35,6 +37,7 @@ import (
 	"k8s.io/klog/v2"
 
 	hubconfig "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/config"
+	"github.com/kubeedge/kubeedge/common/certrotation"
 	"github.com/kubeedge/kubeedge/common/constants"
 )
 
@@ -61,7 +64,7 @@ func StartHTTPServer() {
 		Handler: serverContainer,
 		TLSConfig: &tls.Config{
 			Certificates: []tls.Certificate{cert},
-			ClientAuth:   tls.NoClientCert,
+			ClientAuth:   tls.RequestClientCert,
 		},
 	}
 	klog.Exit(server.ListenAndServeTLS("", ""))
@@ -84,25 +87,45 @@ func EncodeCertPEM(cert *x509.Certificate) []byte {
 	return pem.EncodeToMemory(&block)
 }
 
-// edgeCoreClientCert will verify the certificate of EdgeCore or token then create EdgeCoreCert and return it
+// Request a client certificate on direct TLS connections. A TLS-terminating
+// proxy can forward a proof signed by the current leaf over the exact CSR.
 func edgeCoreClientCert(request *restful.Request, response *restful.Response) {
-	if cert := request.Request.TLS.PeerCertificates; len(cert) > 0 {
-		if err := verifyCert(cert[0]); err != nil {
-			klog.Errorf("failed to sign the certificate for edgenode: %s, failed to verify the certificate", request.Request.Header.Get(constants.NodeName))
-			response.WriteHeader(http.StatusUnauthorized)
-			if _, err := response.Write([]byte(err.Error())); err != nil {
-				klog.Errorf("failed to write response, err: %v", err)
-			}
-		} else {
-			signEdgeCert(response, request.Request)
-		}
+	r := request.Request
+	var peer *x509.Certificate
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		peer = r.TLS.PeerCertificates[0]
+	}
+	proofs := r.Header.Values(certrotation.Header)
+	if peer == nil && len(proofs) == 0 && !verifyAuthorization(response, r) {
+		klog.Warningf("Rejected edge enrollment for node %q: invalid token", r.Header.Get(constants.NodeName))
 		return
 	}
-	if verifyAuthorization(response, request.Request) {
-		signEdgeCert(response, request.Request)
-	} else {
-		klog.Errorf("failed to sign the certificate for edgenode: %s, invalid token", request.Request.Header.Get(constants.NodeName))
+	r.Body = http.MaxBytesReader(response, r.Body, constants.MaxRespBodyLength)
+	der, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(response, "cannot read certificate request", http.StatusBadRequest)
+		return
 	}
+	if len(proofs) > 0 {
+		leaf, err := certrotation.Verify(proofs[0], r.Header.Get(constants.NodeName), der, time.Now())
+		if err != nil || len(proofs) != 1 || (peer != nil && !peer.Equal(leaf)) {
+			http.Error(response, "invalid certificate renewal proof", http.StatusUnauthorized)
+			return
+		}
+		peer = leaf
+	}
+	if peer != nil {
+		if err := verifyCert(peer); err != nil {
+			http.Error(response, "valid edge client certificate required for renewal", http.StatusUnauthorized)
+			return
+		}
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil || csr.CheckSignature() != nil {
+		http.Error(response, "invalid signed certificate request", http.StatusBadRequest)
+		return
+	}
+	signEdgeCert(response, r, peer, csr)
 }
 
 // verifyCert verifies the edge certificate by CA certificate when edge certificates rotate.
@@ -172,39 +195,59 @@ func verifyAuthorization(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// signEdgeCert signs the CSR from EdgeCore
-func signEdgeCert(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, constants.MaxRespBodyLength)
-	csrContent, err := io.ReadAll(r.Body)
-	if err != nil {
-		klog.Errorf("fail to read file when signing the cert for edgenode:%s! error:%v", r.Header.Get(constants.NodeName), err)
-		return
+// The legacy edge credential is a shared client profile, not a verified
+// node name. Renewal must never grant a new identity or a server credential.
+func edgeClientSubject(name pkix.Name) bool {
+	return name.CommonName == "kubeedge.io" && len(name.Organization) == 1 && name.Organization[0] == "kubeEdge"
+}
+
+func keyPinned(pins []string, spki []byte) bool {
+	key := fmt.Sprintf("%x", sha256.Sum256(spki))
+	for _, pin := range pins {
+		if pin == key {
+			return true
+		}
 	}
-	csr, err := x509.ParseCertificateRequest(csrContent)
-	if err != nil {
-		klog.Errorf("fail to ParseCertificateRequest of edgenode: %s! error:%v", r.Header.Get(constants.NodeName), err)
-		return
-	}
-	usagesStr := r.Header.Get("ExtKeyUsages")
-	var usages []x509.ExtKeyUsage
-	if usagesStr == "" {
-		usages = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-	} else {
-		err := json.Unmarshal([]byte(usagesStr), &usages)
-		if err != nil {
-			klog.Errorf("unmarshal http header ExtKeyUsages fail, err: %v", err)
+	return false
+}
+
+func signEdgeCert(w http.ResponseWriter, r *http.Request, peer *x509.Certificate, csr *x509.CertificateRequest) {
+	usages := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	if value := r.Header.Get("ExtKeyUsages"); value != "" {
+		if err := json.Unmarshal([]byte(value), &usages); err != nil || len(usages) == 0 {
+			http.Error(w, "invalid requested usages", http.StatusBadRequest)
 			return
 		}
 	}
-	klog.V(4).Infof("receive sign crt request, ExtKeyUsages: %v", usages)
-	clientCertDER, err := signCerts(csr.Subject, csr.PublicKey, usages)
-	if err != nil {
-		klog.Errorf("fail to signCerts for edgenode:%s! error:%v", r.Header.Get(constants.NodeName), err)
+	node := r.Header.Get(constants.NodeName)
+	pins := hubconfig.Config.DomainCertificateSyncNodeKeyPins[node]
+	if peer != nil || len(pins) > 0 {
+		if node == "" || (peer != nil && (peer.IsCA || !edgeClientSubject(peer.Subject))) || !edgeClientSubject(csr.Subject) ||
+			len(usages) != 1 || usages[0] != x509.ExtKeyUsageClientAuth {
+			http.Error(w, "renewal requires the existing edge client identity and usage", http.StatusForbidden)
+			return
+		}
+		if peer != nil && len(pins) > 0 && !keyPinned(pins, peer.RawSubjectPublicKeyInfo) {
+			http.Error(w, "existing key is outside the configured node key pins", http.StatusForbidden)
+			return
+		}
+	}
+	// The node name alone grants no access. Both token enrollment and
+	// rotation must prove possession of a configured key in the signed CSR.
+	if len(pins) > 0 && !keyPinned(pins, csr.RawSubjectPublicKeyInfo) {
+		w.Header().Set(certrotation.PinnedKeyHeader, "true")
+		http.Error(w, "a provisioned node key is required", http.StatusForbidden)
 		return
 	}
-
+	clientCertDER, err := signCerts(csr.Subject, csr.PublicKey, usages)
+	if err != nil {
+		klog.ErrorS(err, "Failed to issue edge certificate")
+		http.Error(w, "edge certificate issuance failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	if _, err := w.Write(clientCertDER); err != nil {
-		klog.Errorf("write error %v", err)
+		klog.ErrorS(err, "Write edge certificate")
 	}
 }
 

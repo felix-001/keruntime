@@ -115,87 +115,36 @@ func TestNewHTTPSClient(t *testing.T) {
 
 // TestNewHTTPClientWithCA() tests the creation of a new HTTP using filled capem
 func TestNewHTTPClientWithCA(t *testing.T) {
-	err := util.GenerateTestCertificate(Path, BaseName, BaseName)
-	if err != nil {
-		t.Errorf("Error in generating fake certificates: %v", err)
-		return
+	if err := util.GenerateTestCertificate(Path, BaseName, BaseName); err != nil {
+		t.Fatal(err)
 	}
 	capem, err := os.ReadFile(CertFile)
 	if err != nil {
-		t.Errorf("Error in loading Cert file: %v", err)
-		return
+		t.Fatal(err)
 	}
-	certificate := tls.Certificate{}
-
-	testPool := x509.NewCertPool()
-	if ok := testPool.AppendCertsFromPEM(capem); !ok {
-		t.Errorf("cannot parse the certificates")
-		return
+	if _, err := NewHTTPClientWithCA(nil, tls.Certificate{}); err == nil {
+		t.Fatal("missing CloudCore CA accepted")
 	}
-
-	type args struct {
-		capem       []byte
-		certificate tls.Certificate
+	c, err := NewHTTPClientWithCA(capem, tls.Certificate{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	tests := []struct {
-		name    string
-		args    args
-		want    *http.Client
-		wantErr bool
-	}{
-		{
-			name: "TestNewHTTPClientWithCA: ",
-			args: args{
-				capem:       capem,
-				certificate: certificate,
-			},
-			want: &http.Client{
-				Transport: &http.Transport{
-					TLSClientConfig: &tls.Config{
-						RootCAs:            testPool,
-						InsecureSkipVerify: true, // Current EdgeHub bootstrap policy.
-						Certificates:       []tls.Certificate{certificate},
-					},
-				},
-				Timeout: connectTimeout,
-			},
-			wantErr: false,
-		},
-		{
-			name: "Wrong certificate given when getting HTTP client",
-			args: args{
-				capem:       []byte{},
-				certificate: certificate,
-			},
-			want:    nil,
-			wantErr: true,
-		},
+	cfg := c.Transport.(*http.Transport).TLSClientConfig
+	if cfg.InsecureSkipVerify || cfg.MinVersion < tls.VersionTLS12 || len(cfg.Certificates) != 0 ||
+		c.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("unexpected bootstrap transport policy")
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := NewHTTPClientWithCA(tt.args.capem, tt.args.certificate)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewHTTPClientWithCA() error = %v, expectedError = %v", err, tt.wantErr)
-				return
-			}
-			if got != nil && tt.want != nil {
-				//due to x509.CertPool cannot be checked equal using reflect.DeepEqual, so need to check whether equal as below
-				//ref: https://github.com/golang/go/issues/46057
-				gotTransport := got.Transport.(*http.Transport)
-				wantTransport := tt.want.Transport.(*http.Transport)
-				isEqual := reflect.DeepEqual(gotTransport.TLSClientConfig.RootCAs.Subjects(), wantTransport.TLSClientConfig.RootCAs.Subjects()) &&
-					(gotTransport.TLSClientConfig.InsecureSkipVerify == wantTransport.TLSClientConfig.InsecureSkipVerify) &&
-					reflect.DeepEqual(gotTransport.TLSClientConfig.Certificates, wantTransport.TLSClientConfig.Certificates) &&
-					got.Timeout == tt.want.Timeout
-				if !isEqual {
-					t.Errorf("NewHTTPClientWithCA() = %v, want %v", got, tt.want)
-				}
-			} else {
-				if !reflect.DeepEqual(got, tt.want) {
-					t.Errorf("NewHTTPClientWithCA() = %v, want %v", got, tt.want)
-				}
-			}
-		})
+	pair, err := tls.LoadX509KeyPair(CertFile, KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = NewHTTPClientWithCA(capem, pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = c.Transport.(*http.Transport).TLSClientConfig
+	if !reflect.DeepEqual(cfg.Certificates, []tls.Certificate{pair}) || cfg.InsecureSkipVerify {
+		t.Fatal("rotation must verify the server and supply the existing client certificate")
 	}
 }
 

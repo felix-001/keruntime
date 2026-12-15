@@ -94,7 +94,10 @@ TLS passthrough if a proxy stands in front of it. Terminating TLS before
 CloudHub without passing the original TLS connection can leave edges connected
 but without managed updates or deletes. CloudHub closes an established managed session after its verified client
 certificate expires so EdgeCore can reconnect with its renewed credential.
-After renewal or CA rotation, verify the edge reconnects successfully.
+The HTTPS renewal proof described in [edge authentication](edge-authentication.md)
+applies to issuance only. The managed WebSocket stream still verifies the
+TLS client certificate directly. After renewal or CA rotation, verify that
+the edge reconnects successfully.
 Deleting or de-labeling a Node also blocks remote revocation delivery. Revoke
 while it is still enrolled and authenticated, or clear cached key material
 on the retired edge.
@@ -129,9 +132,9 @@ each node. Treat the pin map as trusted CloudCore configuration and deploy the
 same version on all replicas before enabling directed sources. This binds the
 node name, not a project ID, and does not change broadcast confidentiality.
 
-A pin survives certificate renewal with the same public key. The built-in
-EdgeCore rotation normally creates a new key, so coordinate rotation for
-pinned nodes. For a planned key change, add the next key on all CloudCore
+Updated EdgeCore retries with the provisioned key when CloudCore
+requires a pinned key. Token enrollment also requires a matching CSR.
+Upgrade both components for this behavior. For a planned key change, add the next key on all CloudCore
 replicas before the edge switches, then remove the old key after verifying
 reconnect. Do not obtain new pins from self-reported node identities. Without
 a matching pin, unconfigured nodes still get eligible broadcasts and
@@ -597,3 +600,16 @@ All participating CloudCores must use consistent configuration before scaling
 the rollout. The standard Helm chart does not enable this on-demand profile.
 Configure both the journal namespace and optional quota in its dedicated
 CloudCore YAML.
+
+### Pod readiness after reconnect
+
+With namespaced on-demand checkpoints, CloudCore replays selected Running
+Pods whose containers are ready while the Pod is marked unready. The edge
+reports its own probe result. Check the same Pod UID in the API server.
+The `KeRuntime_CloudHub_objectsync_delivery_events_total` result labels
+`pod_readiness_replay_ack`, `pod_readiness_replay_ack_timeout` and
+`pod_readiness_replay_checkpoint_unavailable` track replay delivery.
+A replay waits up to 500 ms for the checkpoint and 500 ms for the ACK
+per attempt, with at most two retries. `pod_replay_floor_dropped` counts
+older updates suppressed after a replay. `pod_replay_floor_uncomparable`
+counts opaque versions passed to the existing untracked delivery path.

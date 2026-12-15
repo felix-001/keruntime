@@ -11,6 +11,7 @@ import (
 	"github.com/kubeedge/beehive/pkg/core"
 	beehiveContext "github.com/kubeedge/beehive/pkg/core/context"
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/checkpoint"
+	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common"
 	hubconfig "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/config"
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/dispatcher"
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/handler"
@@ -26,6 +27,7 @@ import (
 	"github.com/kubeedge/kubeedge/cloud/pkg/common/nodeconnection"
 	"github.com/kubeedge/kubeedge/cloud/pkg/edgecontroller/constants"
 	"github.com/kubeedge/kubeedge/cloud/pkg/sessionmanager"
+	commonconstants "github.com/kubeedge/kubeedge/common/constants"
 	"github.com/kubeedge/kubeedge/pkg/apis/componentconfig/cloudcore/v1alpha1"
 	syncinformers "github.com/kubeedge/kubeedge/pkg/client/informers/externalversions/reliablesyncs/v1alpha1"
 	"github.com/kubeedge/viaduct/pkg/conn"
@@ -41,6 +43,7 @@ type cloudHub struct {
 	dispatcher      dispatcher.MessageDispatcher
 	certificateSync *certsync.Controller
 	legacyJournal   *certsync.LegacyBroadcastJournal
+	podReadiness    *podReadinessResync
 }
 
 var _ core.Module = (*cloudHub)(nil)
@@ -162,6 +165,38 @@ func newCloudHub(modules *v1alpha1.Modules, nodeConnections *nodeconnection.Queu
 	if nodeConnections != nil {
 		enqueueNodeConnection = nodeConnections.Add
 	}
+	var podReadiness *podReadinessResync
+	if modules.CloudHub.Enable && modules.CloudHub.ObjectSyncOnDemand && modules.EdgeController.Enable {
+		core := informers.GetInformersManager().GetKubeInformerFactory().Core().V1()
+		poolFor := func(node string) *common.NodeMessagePool {
+			s, connected := sessionManager.GetSession(node)
+			if !connected || !sessionManager.IsCloudSelf(s.GetNodeConnectedCloudID()) {
+				return nil
+			}
+			return s.GetNodeMessagePool()
+		}
+		var err error
+		podReadiness, err = newPodReadinessResync(core.Pods(), core.Nodes(), modules.CloudHub.ObjectSyncNamespace, poolFor)
+		if err != nil {
+			klog.ErrorS(err, "Unable to initialize Pod readiness replay")
+		} else {
+			if raw := modules.CloudHub.TerminatingPodReplayNodeSelector; raw != "" {
+				podReadiness.termination, err = newPodTerminationResync(podReadiness, client.GetKubeClient().CoreV1().Pods(modules.CloudHub.ObjectSyncNamespace), raw)
+				if err != nil {
+					klog.ErrorS(err, "Unable to initialize terminating Pod replay")
+				}
+			}
+			forward := enqueueNodeConnection
+			enqueueNodeConnection = func(event nodeconnection.Event) {
+				if forward != nil {
+					forward(event)
+				}
+				if event.Message.GetOperation() == commonconstants.NodeConnectOperation {
+					podReadiness.enqueue(event.NodeID)
+				}
+			}
+		}
+	}
 	messageHandler := handler.NewMessageHandler(
 		int(hubconfig.Config.KeepaliveInterval),
 		sessionManager, client.GetCRDClient(), messageDispatcher, certificateSync, certificateRate, certificateRepairRate, certificateRevokeRate, access, enqueueNodeConnection, legacy)
@@ -171,6 +206,7 @@ func newCloudHub(modules *v1alpha1.Modules, nodeConnections *nodeconnection.Queu
 		dispatcher:           messageDispatcher,
 		messageHandler:       messageHandler,
 		certificateSync:      certificateSync,
+		podReadiness:         podReadiness,
 		informersSyncedFuncs: checkpointSynced,
 	}
 
@@ -202,6 +238,9 @@ func (ch *cloudHub) Enable() bool {
 }
 
 func (ch *cloudHub) Start() {
+	if ch.podReadiness != nil {
+		go ch.podReadiness.run(beehiveContext.GetContext())
+	}
 	if ch.legacyJournal != nil {
 		go ch.legacyJournal.Run(beehiveContext.GetContext())
 	}

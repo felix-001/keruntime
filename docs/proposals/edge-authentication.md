@@ -46,7 +46,10 @@ The certificate can be manually configured by the user. When starting cloudcore,
 
 Generate token:
 
-The process of generating the token is as follows, set the token expiration time to 24h, and encrypt the token using cakey. Then splice caHash in front of the token, separated by dot. The token will be automatically refreshed before it expires. In other words, the token will never expire.Then token will be stored in secret.
+CloudCore keeps a valid bootstrap token across restarts. It refreshes an
+expired CloudCore-managed token only when the configured CA fingerprint and
+signature match. The token contains the CA hash and a signed JWT. Deliver it
+through a trusted channel when enrolling an edge.
 
 Token structure:
 
@@ -127,19 +130,32 @@ With jitter, if a number of nodes are added to a cluster at approximately the sa
 
 **step 1:**
 
-When the waiting deadline expires, the EdgeCore requests for a new certificate again by its old certificate.
+When the renewal deadline arrives, EdgeCore requests a client certificate
+for a new key. On direct TLS connections CloudCore requests the current
+client certificate. Updated edges also sign the node name, timestamp,
+current leaf and CSR in `X-KubeEdge-Renewal`. HTTPS proxies must preserve
+the request body and this header. Clock skew is limited to two minutes.
 
 **step 2:**
 
-The CloudCore verifies the certificate of EdgeCore by CA certificate. If passed, it will issue the CSR.
+CloudCore verifies the client chain, validity, profile and CSR signature.
+For nodes configured with public-key pins, CloudCore checks the existing key
+on renewal and the CSR key on both enrollment and renewal. If an authorized
+client submits an unpinned new key, a 403 with `X-KubeEdge-Use-Pinned-Key: true`
+asks EdgeCore to retry once using its provisioned key. The response header
+must reach the edge. Other authorization failures do not trigger this retry.
 
 **step 3:**
 
- The CloudCore return the new certificate to the EdgeCore.
+EdgeCore checks the HTTPS server identity, cluster CA, returned client
+identity, usage and public key. Pinned renewal replaces only the certificate.
+An expired leaf cannot authorize a renewal. To re-enroll, supply a valid
+bootstrap credential at startup and, for pinned nodes, the matching private
+key. An already running edge needs a restart to consume that credential.
 
 **step 4:**
 
-The old certificate is replaced by new certificate. The EdgeCore reconnects with CloudCore.
+EdgeCore reconnects with the issued client certificate.
 
 **step 5:**
 

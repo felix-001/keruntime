@@ -703,3 +703,21 @@ func TestValidateLegacyBroadcastJournalMaxRoutes(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminatingPodReplaySelector(t *testing.T) {
+	hub := v1alpha1.NewDefaultCloudCoreConfig().Modules.CloudHub
+	hub.UnixSocket.Address = "unix://" + filepath.Join(t.TempDir(), "cloudhub.sock")
+	hub.ObjectSyncNamespace = "default"
+	for _, tc := range []struct {
+		raw           string
+		demand, valid bool
+	}{
+		{"", false, true}, {"drained=yes", false, false}, {" ", true, false}, {"bad===", true, false}, {"drained=yes", true, true}, {"node-role.kubernetes.io/edge", true, true},
+	} {
+		hub.TerminatingPodReplayNodeSelector = tc.raw
+		hub.ObjectSyncOnDemand = tc.demand
+		if errs := ValidateModuleCloudHub(*hub); (len(errs) == 0) != tc.valid {
+			t.Errorf("selector %q onDemand %v: %v", tc.raw, tc.demand, errs)
+		}
+	}
+}

@@ -63,21 +63,28 @@ func NewHTTPSClient(certFile, keyFile string) (*http.Client, error) {
 	return client, nil
 }
 
-// NewHTTPClientWithCA create client without certificate
+// NewHTTPClientWithCA authenticates the TLS endpoint using either the
+// CloudCore CA (direct) or the system trust store (public HTTPS ingress).
 func NewHTTPClientWithCA(capem []byte, certificate tls.Certificate) (*http.Client, error) {
-	pool := x509.NewCertPool()
-	if ok := pool.AppendCertsFromPEM(capem); !ok {
+	cluster := x509.NewCertPool()
+	if !cluster.AppendCertsFromPEM(capem) {
 		return nil, fmt.Errorf("cannot parse the certificates")
 	}
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			RootCAs:            pool,
-			InsecureSkipVerify: true,
-			Certificates:       []tls.Certificate{certificate},
-		},
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = cluster
+	} else {
+		pool.AppendCertsFromPEM(capem)
 	}
-	client := &http.Client{Transport: tr, Timeout: connectTimeout}
-	return client, nil
+	config := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	if len(certificate.Certificate) > 0 {
+		config.Certificates = []tls.Certificate{certificate}
+	}
+	return &http.Client{
+		Transport:     &http.Transport{TLSClientConfig: config},
+		Timeout:       connectTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
 }
 
 // SendRequest sends a http request and return the resp info

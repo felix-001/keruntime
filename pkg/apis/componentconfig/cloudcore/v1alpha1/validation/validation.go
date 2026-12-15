@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/labels"
 	kubevalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
@@ -64,6 +65,10 @@ func ValidateCloudCoreConfiguration(c *v1alpha1.CloudCoreConfig) field.ErrorList
 			allErrs = append(allErrs, field.Forbidden(field.NewPath("modules", "dynamicController", "enable"),
 				"must be disabled with on-demand ObjectSync"))
 		}
+	}
+	if c.Modules.CloudHub.TerminatingPodReplayNodeSelector != "" && !c.Modules.EdgeController.Enable {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("modules", "cloudHub", "terminatingPodReplayNodeSelector"),
+			"requires EdgeController"))
 	}
 	if c.Modules.CloudHub.LegacyBroadcastCertificateJournalNamespace != "" && !c.Modules.EdgeController.Enable {
 		allErrs = append(allErrs, field.Forbidden(field.NewPath("modules", "cloudHub", "legacyBroadcastCertificateJournalNamespace"),
@@ -105,6 +110,15 @@ func ValidateModuleCloudHub(c v1alpha1.CloudHub) field.ErrorList {
 	objectSyncPath := field.NewPath("modules", "cloudHub", "objectSyncNamespace")
 	onDemandPath := field.NewPath("modules", "cloudHub", "objectSyncOnDemand")
 	allErrs := field.ErrorList{}
+	if raw := c.TerminatingPodReplayNodeSelector; raw != "" {
+		path := field.NewPath("modules", "cloudHub", "terminatingPodReplayNodeSelector")
+		if selector, err := labels.Parse(raw); err != nil || selector.Empty() {
+			allErrs = append(allErrs, field.Invalid(path, raw, "must be an explicit node label selector"))
+		}
+		if !c.Enable || !c.ObjectSyncOnDemand || c.ObjectSyncNamespace == "" {
+			allErrs = append(allErrs, field.Forbidden(path, "requires CloudHub and namespaced on-demand ObjectSync"))
+		}
+	}
 	journalPath := field.NewPath("modules", "cloudHub", "legacyBroadcastCertificateJournalNamespace")
 	if n := c.LegacyBroadcastCertificateJournalMaxRoutes; n != 0 {
 		limitPath := field.NewPath("modules", "cloudHub", "legacyBroadcastCertificateJournalMaxRoutes")

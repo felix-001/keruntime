@@ -494,6 +494,17 @@ func orphanPodDelete(statusMsg model.Message, namespace string, status edgeapi.P
 	return model.NewMessage("").BuildRouter(modules.EdgeControllerModuleName, constants.GroupResource, resource, model.DeleteOperation).FillBody(pod), nil
 }
 
+// A replacement can be created between UpdateStatus and the final delete.
+// Never let a terminal report for the old Pod remove its successor.
+func (uc *UpstreamController) deleteTerminatedPod(pod *v1.Pod) error {
+	if pod.UID == "" {
+		return fmt.Errorf("cannot finalize Pod %s/%s without a UID", pod.Namespace, pod.Name)
+	}
+	opts := metaV1.NewDeleteOptions(0)
+	opts.Preconditions = metaV1.NewUIDPreconditions(string(pod.UID))
+	return uc.kubeClient.CoreV1().Pods(pod.Namespace).Delete(context.Background(), pod.Name, *opts)
+}
+
 func (uc *UpstreamController) updatePodStatus() {
 	for {
 		select {
@@ -579,7 +590,7 @@ func (uc *UpstreamController) updatePodStatus() {
 
 						if updatedPod.DeletionTimestamp != nil && (status.Phase == v1.PodSucceeded || status.Phase == v1.PodFailed) {
 							if uc.isPodNotRunning(status.ContainerStatuses) {
-								if err := uc.kubeClient.CoreV1().Pods(updatedPod.Namespace).Delete(context.Background(), updatedPod.Name, *metaV1.NewDeleteOptions(0)); err != nil {
+								if err := uc.deleteTerminatedPod(updatedPod); err != nil {
 									klog.Warningf("message: %s, graceful delete pod failed with error: %s, namespace: %s, name: %s", msg.GetID(), err, updatedPod.Namespace, updatedPod.Name)
 								} else {
 									klog.Infof("message: %s, pod delete successfully, namespace: %s, name: %s", msg.GetID(), updatedPod.Namespace, updatedPod.Name)

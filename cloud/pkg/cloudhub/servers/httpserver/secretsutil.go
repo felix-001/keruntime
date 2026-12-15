@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/golang-jwt/jwt"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 
 	hubconfig "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/config"
@@ -45,7 +48,11 @@ func CreateSecret(secret *corev1.Secret, ns string) error {
 	if _, err := cli.CoreV1().Secrets(ns).Create(context.Background(), secret, metav1.CreateOptions{}); err != nil {
 		if errors.IsAlreadyExists(err) {
 			if secret.ObjectMeta.Name == TokenSecretName {
-				klog.Infof("Never update token secret if exist")
+				// Keep valid bootstrap credentials stable across restarts, but
+				// never leave an expired, CloudCore-managed token in place forever.
+				if _, err := replaceExpiredToken(cli, secret); err != nil {
+					klog.ErrorS(err, "Could not refresh the expired edge enrollment token")
+				}
 				return nil
 			}
 			if _, err := cli.CoreV1().Secrets(ns).Update(context.Background(), secret, metav1.UpdateOptions{}); err != nil {
@@ -58,9 +65,57 @@ func CreateSecret(secret *corev1.Secret, ns string) error {
 	return nil
 }
 
+// replaceExpiredToken conditionally updates the token field in place. A
+// concurrent winner will be seen on the next GET and its valid token kept.
+func replaceExpiredToken(cli kubernetes.Interface, next *corev1.Secret) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	secrets := cli.CoreV1().Secrets(next.Namespace)
+	var expires time.Time
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current, err := secrets.Get(ctx, TokenSecretName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if current.DeletionTimestamp != nil || (current.Immutable != nil && *current.Immutable) ||
+			current.Labels["updatedBy"] == "" || current.Labels["updatedTime"] == "" {
+			return nil
+		}
+		parts := strings.SplitN(string(current.Data[TokenDataName]), ".", 2)
+		if len(parts) != 2 || parts[0] != getCaHash() {
+			return nil
+		}
+		claims := &jwt.StandardClaims{}
+		parser := jwt.Parser{ValidMethods: []string{jwt.SigningMethodHS256.Alg()}}
+		_, err = parser.ParseWithClaims(parts[1], claims, func(*jwt.Token) (interface{}, error) {
+			return getCaKey(), nil
+		})
+		if err == nil && claims.ExpiresAt > 0 {
+			// Existing credentials can expire between two normal checks.
+			expires = time.Unix(claims.ExpiresAt+1, 0)
+			return nil
+		}
+		// Signature errors (including an expired token from another issuer)
+		// fail closed. Only expiry alone authorizes replacing the value.
+		if invalid, ok := err.(*jwt.ValidationError); !ok || invalid.Errors != jwt.ValidationErrorExpired {
+			return nil
+		}
+		current.Data[TokenDataName] = next.Data[TokenDataName]
+		current.Labels["updatedTime"] = next.Labels["updatedTime"]
+		current.Labels["updatedBy"] = next.Labels["updatedBy"]
+		_, err = secrets.Update(ctx, current, metav1.UpdateOptions{})
+		return err
+	})
+	return expires, err
+}
+
 func CreateTokenSecret(caHashAndToken []byte, cloudcoreID string) error {
+	return CreateSecret(enrollmentSecret(caHashAndToken, cloudcoreID), stateNamespace())
+}
+
+func enrollmentSecret(caHashAndToken []byte, cloudcoreID string) *corev1.Secret {
 	ns := stateNamespace()
-	token := &corev1.Secret{
+	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      TokenSecretName,
 			Namespace: ns,
@@ -75,7 +130,6 @@ func CreateTokenSecret(caHashAndToken []byte, cloudcoreID string) error {
 		StringData: map[string]string{},
 		Type:       "Opaque",
 	}
-	return CreateSecret(token, ns)
 }
 
 func CreateCaSecret(certDER, key []byte) error {

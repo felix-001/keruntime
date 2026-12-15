@@ -26,10 +26,12 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/klog/v2"
 
 	hubconfig "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/config"
+	"github.com/kubeedge/kubeedge/cloud/pkg/common/client"
 	"github.com/kubeedge/kubeedge/common/constants"
 )
 
@@ -88,18 +90,32 @@ func GenerateToken() error {
 		return fmt.Errorf("failed to create tokenSecret, err: %v", err)
 	}
 
-	t := time.NewTicker(time.Hour * hubconfig.Config.CloudHub.TokenRefreshDuration)
-	go func() {
-		for {
-			<-t.C
-			refreshedCaHashToken := refreshToken()
-			if err := CreateTokenSecret([]byte(refreshedCaHashToken), hubconfig.Config.CloudID); err != nil {
-				klog.Exitf("Failed to create the ca token for edgecore register, err: %v", err)
-			}
-		}
-	}()
-	klog.Info("Succeed to creating token")
+	go maintainEnrollmentToken()
 	return nil
+}
+
+// Re-read on startup because an existing token can have an earlier expiry
+// than the token we generated. An API outage must not terminate CloudHub.
+func maintainEnrollmentToken() {
+	interval := time.Hour * hubconfig.Config.CloudHub.TokenRefreshDuration
+	for {
+		next := enrollmentSecret([]byte(refreshToken()), hubconfig.Config.CloudID)
+		expiry, err := replaceExpiredToken(client.GetKubeClient(), next)
+		if apierrors.IsNotFound(err) {
+			err = CreateSecret(next, next.Namespace)
+		}
+		delay := interval
+		if err != nil {
+			klog.ErrorS(err, "Could not check the edge enrollment token")
+			delay = time.Minute
+		} else if !expiry.IsZero() && time.Until(expiry) < delay {
+			delay = time.Until(expiry)
+		}
+		if delay < time.Second {
+			delay = time.Second
+		}
+		time.Sleep(delay)
+	}
 }
 
 func refreshToken() string {

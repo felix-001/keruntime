@@ -16,6 +16,7 @@ import (
 	certutil "k8s.io/client-go/util/cert"
 
 	hubconfig "github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/config"
+	"github.com/kubeedge/kubeedge/common/certrotation"
 	"github.com/kubeedge/kubeedge/common/constants"
 )
 
@@ -107,6 +108,16 @@ func NewCertFromCa(cfg *certutil.Config, caCert *x509.Certificate, serverKey cry
 		return nil, errors.New("must specify at least one ExtKeyUsage")
 	}
 
+	issuedAt := time.Now().UTC()
+	notBefore := issuedAt
+	if len(cfg.Usages) == 1 && cfg.Usages[0] == x509.ExtKeyUsageClientAuth {
+		// A client whose clock trails the issuer should be able to verify
+		// its new leaf immediately. Keep expiry anchored to issuance.
+		notBefore = issuedAt.Add(-certrotation.MaxClockSkew)
+		if notBefore.Before(caCert.NotBefore) {
+			notBefore = caCert.NotBefore
+		}
+	}
 	certTmpl := x509.Certificate{
 		Subject: pkix.Name{
 			CommonName:   cfg.CommonName,
@@ -115,8 +126,8 @@ func NewCertFromCa(cfg *certutil.Config, caCert *x509.Certificate, serverKey cry
 		DNSNames:     cfg.AltNames.DNSNames,
 		IPAddresses:  cfg.AltNames.IPs,
 		SerialNumber: serial,
-		NotBefore:    time.Now().UTC(),
-		NotAfter:     time.Now().Add(time.Hour * 24 * validalityPeriod),
+		NotBefore:    notBefore,
+		NotAfter:     issuedAt.Add(time.Hour * 24 * validalityPeriod),
 		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  cfg.Usages,
 	}

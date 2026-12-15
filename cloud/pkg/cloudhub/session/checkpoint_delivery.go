@@ -105,6 +105,23 @@ func (ns *NodeSession) checkpointReference(msg *beehivemodel.Message) (checkpoin
 
 func (ns *NodeSession) sendOnDemandAckMessage(copyMsg, msg *beehivemodel.Message, key string) error {
 	deleted := msg.GetOperation() == beehivemodel.DeleteOperation
+	// A replay may outrun a queued or delayed normal update. Check before
+	// Prepare and every untracked fallback, including force-inserts.
+	if floor := ns.podReplayFloor[key]; floor != 0 &&
+		(msg.GetOperation() == beehivemodel.UpdateOperation || msg.GetOperation() == beehivemodel.InsertOperation) {
+		if kind, _ := messagelayer.GetResourceType(*msg); kind == beehivemodel.ResourceTypePod {
+			rv, err := checkpoint.ParseVersion(msg.GetResourceVersion())
+			if err != nil {
+				// Opaque versions follow the existing untracked delivery path.
+				monitor.ObjectSyncDeliveryEvents.WithLabelValues("pod_replay_floor_uncomparable").Inc()
+			} else if rv < floor {
+				monitor.ObjectSyncDeliveryEvents.WithLabelValues("pod_replay_floor_dropped").Inc()
+				delete(ns.checkpointRetries, key)
+				ns.nodeMessagePool.DropAckMessageIfCurrent(key, msg)
+				return nil
+			}
+		}
+	}
 	ref, err := ns.checkpointReference(msg)
 	if err != nil {
 		// Never turn a delete without a source UID into a name-only operation.
