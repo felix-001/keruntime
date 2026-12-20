@@ -36,3 +36,24 @@ func TestPushCollectorLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestUnregisterPushCollectorCleansPushRegistryAfterDefaultRegistryMiss(t *testing.T) {
+	collector := prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "keruntime_test",
+		Name:      "push_collector_default_registry_miss",
+		Help:      "test collector",
+	})
+	if err := RegisterPushCollector(collector); err != nil {
+		t.Fatal(err)
+	}
+	prometheus.Unregister(collector)
+
+	if UnregisterPushCollector(collector) {
+		t.Fatal("expected default registry unregister to miss")
+	}
+	for _, registered := range registeredPushCollectors() {
+		if registered == collector {
+			t.Fatal("collector remains in Pushgateway registry")
+		}
+	}
+}

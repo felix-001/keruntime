@@ -184,8 +184,9 @@ type CloudHub struct {
 	// TerminatingPodReplayNodeSelector opts selected Ready edge nodes into
 	// replaying graceful Pod termination on connection, Ready recovery, and
 	// periodic resync. Empty disables replay. Requires namespaced on-demand
-	// delivery. The interval defaults to five minutes and can be disabled with
-	// CLOUDHUB_TERMINATION_REPLAY_INTERVAL=0.
+	// delivery. The interval defaults to five minutes; valid values are 1m through
+	// 24h, invalid values fall back to five minutes, and
+	// CLOUDHUB_TERMINATION_REPLAY_INTERVAL=0 disables only periodic resync.
 	TerminatingPodReplayNodeSelector string `json:"terminatingPodReplayNodeSelector,omitempty"`
 	// LegacyBroadcastCertificateJournalNamespace opts in to durable route-level
 	// tracking for the existing miku-agent broadcast Secret path. It requires

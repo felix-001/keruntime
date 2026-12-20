@@ -56,4 +56,4 @@ rule_files:
   - /etc/prometheus/rules/termination.rules.yml
 ```
 
-Reload Prometheus and verify both alerts under Rules. Scrape all replicas with a common job and unique cluster label. For Pushgateway, use `honor_labels: true`, a distinct instance per replica and retain `push_time_seconds`. Keep push and scrape intervals well below the 300s freshness threshold. Test with `promtool test rules termination.test.yml` from this directory.
+Reload Prometheus and verify both alerts under Rules. Scrape all replicas with a common job and unique cluster label. For Pushgateway, use `honor_labels: true`, configure all CloudCore replicas with the same Pushgateway job, let CloudCore set a unique instance from its node ID, and retain `push_time_seconds`. Keep push and scrape intervals well below the 300s freshness threshold. Test with `promtool test rules termination.test.yml` from this directory.

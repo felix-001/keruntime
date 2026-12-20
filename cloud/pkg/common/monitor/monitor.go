@@ -119,9 +119,7 @@ func RegisterPushCollector(collector prometheus.Collector) error {
 
 // UnregisterPushCollector removes a collector from both metric exporters.
 func UnregisterPushCollector(collector prometheus.Collector) bool {
-	if !prometheus.Unregister(collector) {
-		return false
-	}
+	unregistered := prometheus.Unregister(collector)
 	pushCollectors.Lock()
 	defer pushCollectors.Unlock()
 	for i, registered := range pushCollectors.collectors {
@@ -130,7 +128,7 @@ func UnregisterPushCollector(collector prometheus.Collector) bool {
 			break
 		}
 	}
-	return true
+	return unregistered
 }
 
 func registeredPushCollectors() []prometheus.Collector {

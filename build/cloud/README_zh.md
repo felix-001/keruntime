@@ -70,4 +70,4 @@ rule_files:
 ```
 
 重新加载 Prometheus，在 Rules 页面核对两条告警。同一集群的所有副本使用相同 job，设置唯一的 cluster 标签。
-使用 Pushgateway 时配置 `honor_labels: true`，每个副本使用独立 instance，保留 `push_time_seconds`，推送和抓取间隔应远小于 300 秒。可在本目录执行 `promtool test rules termination.test.yml` 验证。
+使用 Pushgateway 时配置 `honor_labels: true`，所有 CloudCore 副本使用相同的 Pushgateway job，instance 由 CloudCore 根据节点 ID 自动设置且各副本不同，保留 `push_time_seconds`，推送和抓取间隔应远小于 300 秒。可在本目录执行 `promtool test rules termination.test.yml` 验证。
