@@ -2,7 +2,11 @@ groups:
   - name: cloudhub-termination
     rules:
       - record: cloudhub:terminating_pod_online:max
-        expr: max by (cluster, job, pod_namespace, pod_name, uid, edge_node) (KeRuntime_CloudHub_terminating_pod_online)
+        expr: |
+          max by (cluster, job, pod_namespace, pod_name, uid, edge_node) (
+            KeRuntime_CloudHub_terminating_pod_online
+            unless on (cluster, job, instance, exported_job, exported_instance) (time() - push_time_seconds > 300)
+          )
       - alert: CloudHubTerminatingPodOffline
         expr: cloudhub:terminating_pod_online:max == 0
         for: 15m
@@ -11,7 +15,10 @@ groups:
       - alert: CloudHubTerminatingPodOverdue
         expr: |
           (cloudhub:terminating_pod_online:max == 1)
-          and (max by (cluster, job, pod_namespace, pod_name, uid, edge_node) (KeRuntime_CloudHub_terminating_pod_deadline_seconds) < time())
+          and (max by (cluster, job, pod_namespace, pod_name, uid, edge_node) (
+            KeRuntime_CloudHub_terminating_pod_deadline_seconds
+            unless on (cluster, job, instance, exported_job, exported_instance) (time() - push_time_seconds > 300)
+          ) < time())
         for: 15m
         labels:
           severity: warning

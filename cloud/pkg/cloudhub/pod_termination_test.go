@@ -2,14 +2,17 @@ package cloudhub
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/time/rate"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes/fake"
@@ -86,7 +89,7 @@ func TestPodTerminationReconnect(t *testing.T) {
 	if take() != r {
 		t.Fatal("unexpected reconnect key")
 	}
-	c.termination.schedule()
+	c.termination.schedule(context.Background())
 	if take() != r {
 		t.Fatal("periodic replay lost unchanged UID")
 	}
@@ -145,28 +148,31 @@ func TestPodTerminationPeriodic(t *testing.T) {
 		}
 	}
 	check(0)
-	controller.schedule()
+	controller.schedule(context.Background())
 	current = pool
 	check(1)
 	pool.AckMessageQueue.Add("workload")
-	controller.schedule()
-	if owner.queue.Len() != 1 {
-		t.Fatal("termination replay was dropped behind workload")
+	controller.schedule(context.Background())
+	if pool.AckMessageQueue.Len() != 2 || owner.queue.Len() != 0 {
+		t.Fatal("expected independent ACK keys and no periodic work on the readiness queue")
 	}
 	item, _ := pool.AckMessageQueue.Get()
 	pool.AckMessageQueue.Done(item)
+	if item != "workload" {
+		t.Fatal(item)
+	}
 	controller.interval = time.Millisecond * 10
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
 	go func() { defer close(done); controller.run(ctx) }()
 	for round := 0; round < 2; round++ {
-		if err := wait.PollImmediate(time.Millisecond, time.Second, func() (bool, error) { return owner.queue.Len() > 0, nil }); err != nil {
+		if err := wait.PollImmediate(time.Millisecond, time.Second, func() (bool, error) { return pool.AckMessageQueue.Len() > 0, nil }); err != nil {
 			t.Fatal(err)
 		}
-		key, _ := owner.queue.Get()
-		owner.queue.Done(key)
-		if key != terminationNode("edge") {
+		key, _ := pool.AckMessageQueue.Get()
+		pool.AckMessageQueue.Done(key)
+		if replay, ok := key.(session.PodTerminationReplay); !ok || replay.UID != pod.UID || replay.Source != controller {
 			t.Fatal(key)
 		}
 	}
@@ -177,6 +183,28 @@ func TestPodTerminationPeriodic(t *testing.T) {
 	}
 	if metrics, err := registry.Gather(); err != nil || len(metrics) != 0 {
 		t.Fatal("stale UID", metrics, err)
+	}
+
+	owner.budget.SetLimit(rate.Inf)
+	for index := 0; index < 201; index++ {
+		target := node.DeepCopy()
+		if index < 100 {
+			target.Name = fmt.Sprintf("edge-%d", index)
+			if err := core.Nodes().Informer().GetStore().Add(target); err != nil {
+				t.Fatal(err)
+			}
+		}
+		candidate := pod.DeepCopy()
+		candidate.Name = fmt.Sprintf("media-%d", index)
+		candidate.UID = types.UID(candidate.Name)
+		candidate.Spec.NodeName = target.Name
+		if err := owner.pods.GetStore().Add(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	controller.schedule(context.Background())
+	if pool.AckMessageQueue.Len() != 201 || owner.queue.Len() != 0 {
+		t.Fatalf("ACK keys: %d, readiness backlog: %d", pool.AckMessageQueue.Len(), owner.queue.Len())
 	}
 }
 

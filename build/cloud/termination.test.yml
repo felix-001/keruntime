@@ -1,0 +1,30 @@
+rule_files: [termination.rules.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'push_time_seconds{instance="old"}'
+        values: '0x25'
+      - series: 'push_time_seconds{instance="current"}'
+        values: '0+60x25'
+      - series: 'KeRuntime_CloudHub_terminating_pod_online{instance="old",uid="offline"}'
+        values: '1x25'
+      - series: 'KeRuntime_CloudHub_terminating_pod_online{instance="current",uid="offline"}'
+        values: '0x25'
+      - series: 'KeRuntime_CloudHub_terminating_pod_online{instance="old",uid="gone"}'
+        values: '0x25'
+      - series: 'KeRuntime_CloudHub_terminating_pod_online{instance="direct",uid="late"}'
+        values: '1x25'
+      - series: 'KeRuntime_CloudHub_terminating_pod_deadline_seconds{instance="direct",uid="late"}'
+        values: '60x25'
+      - series: 'KeRuntime_CloudHub_terminating_pod_deadline_seconds{instance="old",uid="late"}'
+        values: '3000x25'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CloudHubTerminatingPodOffline
+        exp_alerts:
+          - exp_labels: {uid: offline, severity: warning}
+      - eval_time: 25m
+        alertname: CloudHubTerminatingPodOverdue
+        exp_alerts:
+          - exp_labels: {uid: late, severity: warning}

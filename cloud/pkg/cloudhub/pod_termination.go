@@ -33,7 +33,6 @@ type podTerminationResync struct {
 	pods     typedcore.PodInterface
 	selector labels.Selector
 	interval time.Duration
-	cursor   int
 }
 
 func newPodTerminationResync(owner *podReadinessResync, pods typedcore.PodInterface, raw string) (*podTerminationResync, error) {
@@ -114,7 +113,7 @@ func (controller *podTerminationResync) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			controller.schedule()
+			controller.schedule(ctx)
 			timer.Reset(wait.Jitter(controller.interval, 0.2))
 		}
 	}
@@ -128,27 +127,13 @@ func (c *podTerminationResync) pool(node string) *common.NodeMessagePool {
 	return c.owner.poolFor(node)
 }
 
-func (c *podTerminationResync) schedule() {
-	nodes := c.owner.pods.GetIndexer().ListIndexFuncValues(terminationIndex)
-	if len(nodes) == 0 {
-		c.cursor = 0
-		return
-	}
-	if c.cursor >= len(nodes) {
-		c.cursor = 0
-	}
-	const maxNodesPerSchedule = 100
-	count := len(nodes)
-	if count > maxNodesPerSchedule {
-		count = maxNodesPerSchedule
-	}
-	for i := 0; i < count; i++ {
-		node := nodes[(c.cursor+i)%len(nodes)]
-		if c.pool(node) != nil {
-			c.owner.queue.Add(terminationNode(node))
+func (c *podTerminationResync) schedule(ctx context.Context) {
+	for _, node := range c.owner.pods.GetIndexer().ListIndexFuncValues(terminationIndex) {
+		if ctx.Err() != nil {
+			return
 		}
+		c.replay(ctx, node)
 	}
-	c.cursor = (c.cursor + count) % len(nodes)
 }
 
 func (c *podTerminationResync) replay(ctx context.Context, node string) {
@@ -161,11 +146,7 @@ func (c *podTerminationResync) replay(ctx context.Context, node string) {
 		klog.ErrorS(err, "Look up terminating Pods", "node", node)
 		return
 	}
-	const maxPodsPerReplay = 100
-	for i, item := range items {
-		if i >= maxPodsPerReplay {
-			return
-		}
+	for _, item := range items {
 		pod := item.(*corev1.Pod)
 		if pod.UID == "" {
 			continue

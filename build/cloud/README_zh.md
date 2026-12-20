@@ -59,3 +59,15 @@ FROM alpine:3.9
 RUN apk --no-cache add coreutils
 ```
 再替换老的init container的image,以及删除掉`apk --no-cache add coreutils &&`即可
+
+### 可选的终止 Pod 告警
+
+将 `termination.rules.yml` 挂载到 Prometheus，在 `prometheus.yml` 的 `rule_files` 下添加该路径，例如：
+
+```yaml
+rule_files:
+  - /etc/prometheus/rules/termination.rules.yml
+```
+
+重新加载 Prometheus，在 Rules 页面核对两条告警。同一集群的所有副本使用相同 job，设置唯一的 cluster 标签。
+使用 Pushgateway 时配置 `honor_labels: true`，每个副本使用独立 instance，保留 `push_time_seconds`，推送和抓取间隔应远小于 300 秒。可在本目录执行 `promtool test rules termination.test.yml` 验证。
