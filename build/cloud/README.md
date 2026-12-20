@@ -48,3 +48,9 @@ Create k8s resources from the manifests in name order.
 ```bash
 for resource in $(ls *.yaml); do kubectl create -f $resource; done
 ```
+
+Load the optional terminating-Pod replay alert rules separately:
+
+```bash
+kubectl create -f termination.rules.yml
+```

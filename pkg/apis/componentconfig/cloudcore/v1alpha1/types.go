@@ -182,8 +182,10 @@ type CloudHub struct {
 	// point requests instead. This canary mode has no offline reconciliation.
 	ObjectSyncOnDemand bool `json:"objectSyncOnDemand,omitempty"`
 	// TerminatingPodReplayNodeSelector opts selected Ready edge nodes into
-	// replaying graceful Pod termination on connection or Ready recovery.
-	// Empty disables replay. Requires namespaced on-demand delivery.
+	// replaying graceful Pod termination on connection, Ready recovery, and
+	// periodic resync. Empty disables replay. Requires namespaced on-demand
+	// delivery. The interval defaults to five minutes and can be disabled with
+	// CLOUDHUB_TERMINATION_REPLAY_INTERVAL=0.
 	TerminatingPodReplayNodeSelector string `json:"terminatingPodReplayNodeSelector,omitempty"`
 	// LegacyBroadcastCertificateJournalNamespace opts in to durable route-level
 	// tracking for the existing miku-agent broadcast Secret path. It requires

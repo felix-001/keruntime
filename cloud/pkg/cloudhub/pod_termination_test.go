@@ -126,7 +126,7 @@ func TestPodTerminationPeriodic(t *testing.T) {
 	if err := owner.pods.GetStore().Add(pod); err != nil {
 		t.Fatal(err)
 	}
-	for raw, want := range map[string]time.Duration{"0": 0, "bad": 0, "10m": 10 * time.Minute, "": 5 * time.Minute} {
+	for raw, want := range map[string]time.Duration{"0": 0, "bad": 5 * time.Minute, "10": 5 * time.Minute, "10m": 10 * time.Minute, "": 5 * time.Minute} {
 		t.Setenv("CLOUDHUB_TERMINATION_REPLAY_INTERVAL", raw)
 		controller, err := newPodTerminationResync(owner, kube.CoreV1().Pods("default"), "selected=yes")
 		if err != nil || controller.interval != want {

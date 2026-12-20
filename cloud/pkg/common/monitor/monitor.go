@@ -181,7 +181,7 @@ func loopPrometheusPush(config config.MonitorServer) {
 		for _, collector := range registeredPushCollectors() {
 			pusher = pusher.Collector(collector)
 		}
-		err := pusher.Grouping("instance", mikunode.GetNodeId()).Add()
+		err := pusher.Grouping("instance", mikunode.GetNodeId()).Push()
 		if err != nil {
 			klog.Errorf("prometheus push failed:%v", err)
 		}

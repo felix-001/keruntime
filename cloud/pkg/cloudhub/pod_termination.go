@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -32,6 +33,7 @@ type podTerminationResync struct {
 	pods     typedcore.PodInterface
 	selector labels.Selector
 	interval time.Duration
+	cursor   int
 }
 
 func newPodTerminationResync(owner *podReadinessResync, pods typedcore.PodInterface, raw string) (*podTerminationResync, error) {
@@ -40,13 +42,13 @@ func newPodTerminationResync(owner *podReadinessResync, pods typedcore.PodInterf
 		return nil, fmt.Errorf("invalid or empty terminating Pod replay selector %q", raw)
 	}
 	interval := 5 * time.Minute
-	if value := os.Getenv("CLOUDHUB_TERMINATION_REPLAY_INTERVAL"); value != "" {
+	if value := strings.TrimSpace(os.Getenv("CLOUDHUB_TERMINATION_REPLAY_INTERVAL")); value != "" {
 		parsed, parseErr := time.ParseDuration(value)
-		if parseErr != nil || parsed < time.Minute && parsed != 0 || parsed > 24*time.Hour {
-			klog.Warningf("Invalid termination replay interval %q; disabling periodic replay", value)
-			parsed = 0
+		if parseErr != nil || (parsed < time.Minute && parsed != 0) || parsed > 24*time.Hour {
+			klog.Warningf("Invalid termination replay interval %q; using default", value)
+		} else {
+			interval = parsed
 		}
-		interval = parsed
 	}
 	return &podTerminationResync{owner: owner, pods: pods, selector: selector, interval: interval}, nil
 }
@@ -63,8 +65,8 @@ func (owner *podReadinessResync) indexTerminatingPods() error {
 
 const terminationIndex = "terminatingPodsByNode"
 
-var terminationState = prometheus.NewDesc("cloudhub_terminating_pod_online", "Ready with a local session for a selected terminating Pod", []string{"pod_namespace", "pod_name", "uid", "edge_node"}, nil)
-var terminationDeadline = prometheus.NewDesc("cloudhub_terminating_pod_deadline_seconds", "Deletion deadline including grace", []string{"pod_namespace", "pod_name", "uid", "edge_node"}, nil)
+var terminationState = prometheus.NewDesc("KeRuntime_CloudHub_terminating_pod_online", "Ready with a local session for a selected terminating Pod", []string{"pod_namespace", "pod_name", "uid", "edge_node"}, nil)
+var terminationDeadline = prometheus.NewDesc("KeRuntime_CloudHub_terminating_pod_deadline_seconds", "Deletion deadline including grace", []string{"pod_namespace", "pod_name", "uid", "edge_node"}, nil)
 
 func (controller *podTerminationResync) Describe(out chan<- *prometheus.Desc) {
 	out <- terminationState
@@ -127,11 +129,26 @@ func (c *podTerminationResync) pool(node string) *common.NodeMessagePool {
 }
 
 func (c *podTerminationResync) schedule() {
-	for _, node := range c.owner.pods.GetIndexer().ListIndexFuncValues(terminationIndex) {
+	nodes := c.owner.pods.GetIndexer().ListIndexFuncValues(terminationIndex)
+	if len(nodes) == 0 {
+		c.cursor = 0
+		return
+	}
+	if c.cursor >= len(nodes) {
+		c.cursor = 0
+	}
+	const maxNodesPerSchedule = 100
+	count := len(nodes)
+	if count > maxNodesPerSchedule {
+		count = maxNodesPerSchedule
+	}
+	for i := 0; i < count; i++ {
+		node := nodes[(c.cursor+i)%len(nodes)]
 		if c.pool(node) != nil {
 			c.owner.queue.Add(terminationNode(node))
 		}
 	}
+	c.cursor = (c.cursor + count) % len(nodes)
 }
 
 func (c *podTerminationResync) replay(ctx context.Context, node string) {
@@ -139,14 +156,18 @@ func (c *podTerminationResync) replay(ctx context.Context, node string) {
 	if pool == nil {
 		return
 	}
-	items, err := c.owner.pods.GetIndexer().ByIndex(readinessPodsByNode, node)
+	items, err := c.owner.pods.GetIndexer().ByIndex(terminationIndex, node)
 	if err != nil {
 		klog.ErrorS(err, "Look up terminating Pods", "node", node)
 		return
 	}
-	for _, item := range items {
+	const maxPodsPerReplay = 100
+	for i, item := range items {
+		if i >= maxPodsPerReplay {
+			return
+		}
 		pod := item.(*corev1.Pod)
-		if pod.DeletionTimestamp == nil || pod.UID == "" {
+		if pod.UID == "" {
 			continue
 		}
 		if c.owner.budget.Wait(ctx) != nil || c.pool(node) != pool {
