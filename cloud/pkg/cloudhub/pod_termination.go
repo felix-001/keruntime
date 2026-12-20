@@ -19,6 +19,7 @@ import (
 
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/common"
 	"github.com/kubeedge/kubeedge/cloud/pkg/cloudhub/session"
+	"github.com/kubeedge/kubeedge/cloud/pkg/common/monitor"
 	"github.com/kubeedge/kubeedge/cloud/pkg/edgecontroller/constants"
 )
 
@@ -95,10 +96,10 @@ func (controller *podTerminationResync) Collect(out chan<- prometheus.Metric) {
 }
 
 func (controller *podTerminationResync) run(ctx context.Context) {
-	if err := prometheus.Register(controller); err != nil {
+	if err := monitor.RegisterPushCollector(controller); err != nil {
 		klog.ErrorS(err, "Register termination metrics")
 	} else {
-		defer prometheus.Unregister(controller)
+		defer monitor.UnregisterPushCollector(controller)
 	}
 	if controller.interval == 0 {
 		<-ctx.Done()

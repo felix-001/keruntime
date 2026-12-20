@@ -100,6 +100,44 @@ var (
 )
 
 var registerOnce sync.Once
+var pushCollectors struct {
+	sync.RWMutex
+	collectors []prometheus.Collector
+}
+
+// RegisterPushCollector registers a collector for both the HTTP metrics
+// endpoint and the Pushgateway exporter.
+func RegisterPushCollector(collector prometheus.Collector) error {
+	if err := prometheus.Register(collector); err != nil {
+		return err
+	}
+	pushCollectors.Lock()
+	pushCollectors.collectors = append(pushCollectors.collectors, collector)
+	pushCollectors.Unlock()
+	return nil
+}
+
+// UnregisterPushCollector removes a collector from both metric exporters.
+func UnregisterPushCollector(collector prometheus.Collector) bool {
+	if !prometheus.Unregister(collector) {
+		return false
+	}
+	pushCollectors.Lock()
+	defer pushCollectors.Unlock()
+	for i, registered := range pushCollectors.collectors {
+		if registered == collector {
+			pushCollectors.collectors = append(pushCollectors.collectors[:i], pushCollectors.collectors[i+1:]...)
+			break
+		}
+	}
+	return true
+}
+
+func registeredPushCollectors() []prometheus.Collector {
+	pushCollectors.RLock()
+	defer pushCollectors.RUnlock()
+	return append([]prometheus.Collector(nil), pushCollectors.collectors...)
+}
 
 // registerMetrics register all metrics.
 func registerMetrics() {
@@ -126,7 +164,7 @@ func loopPrometheusPush(config config.MonitorServer) {
 		conf.IntervalS = 10
 	}
 	for range time.Tick(time.Duration(conf.IntervalS) * time.Second) {
-		err := push.New(conf.Server, conf.Job).
+		pusher := push.New(conf.Server, conf.Job).
 			Collector(ConnectedNodes).
 			Collector(LegacyCertificateJournalHealthy).
 			Collector(LegacyCertificateJournalQuotaBlocked).
@@ -139,9 +177,11 @@ func loopPrometheusPush(config config.MonitorServer) {
 			Collector(ObjectSyncDeliveryEvents).
 			Collector(ObjectSyncDeferredDeleteBacklog).
 			Collector(ObjectSyncOnDemand).
-			Collector(ObjectSyncAPIPermissionDegraded).
-			Grouping("instance", mikunode.GetNodeId()).
-			Add()
+			Collector(ObjectSyncAPIPermissionDegraded)
+		for _, collector := range registeredPushCollectors() {
+			pusher = pusher.Collector(collector)
+		}
+		err := pusher.Grouping("instance", mikunode.GetNodeId()).Add()
 		if err != nil {
 			klog.Errorf("prometheus push failed:%v", err)
 		}
