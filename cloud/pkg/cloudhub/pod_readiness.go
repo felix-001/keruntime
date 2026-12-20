@@ -121,8 +121,6 @@ func (c *podReadinessResync) needsResync(pod *corev1.Pod) bool {
 	return true
 }
 
-// Only session and Node Ready events schedule termination replay. An
-// unrelated readiness change on a sibling Pod must not trigger termination.
 func (c *podReadinessResync) enqueue(node string) {
 	c.enqueueReadiness(node)
 	if c.termination != nil && c.poolFor(node) != nil {
@@ -143,6 +141,9 @@ func (c *podReadinessResync) run(ctx context.Context) {
 	}()
 	if !cache.WaitForCacheSync(ctx.Done(), c.pods.HasSynced, c.nodeSync) {
 		return
+	}
+	if c.termination != nil {
+		go c.termination.run(ctx)
 	}
 	for ctx.Err() == nil {
 		item, quit := c.queue.Get()

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -49,6 +51,9 @@ func TestPodTerminationReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := c.indexTerminatingPods(); err != nil {
+		t.Fatal(err)
+	}
 	infs.Start(ctx.Done())
 	if !cache.WaitForCacheSync(ctx.Done(), c.pods.HasSynced, c.nodeSync) {
 		t.Fatal("informer sync")
@@ -81,6 +86,10 @@ func TestPodTerminationReconnect(t *testing.T) {
 	if take() != r {
 		t.Fatal("unexpected reconnect key")
 	}
+	c.termination.schedule()
+	if take() != r {
+		t.Fatal("periodic replay lost unchanged UID")
+	}
 	if pool.AckMessageQueue.Len() != 0 {
 		t.Fatal("unrelated Pod was queued")
 	}
@@ -91,6 +100,83 @@ func TestPodTerminationReconnect(t *testing.T) {
 	}
 	if got, err := r.Source.TerminatingPod(ctx, n.Name, pool, r); got == nil || err != nil || got.UID != p.UID {
 		t.Fatal("live terminating Pod missing")
+	}
+}
+
+func TestPodTerminationPeriodic(t *testing.T) {
+	kube := fake.NewSimpleClientset()
+	core := informers.NewSharedInformerFactory(kube, 0).Core().V1()
+	pool := common.InitNodeMessagePool("edge")
+	defer pool.ShutDown()
+	var current *common.NodeMessagePool
+	owner, err := newPodReadinessResync(core.Pods(), core.Nodes(), "default", func(string) *common.NodeMessagePool { return current })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.queue.ShutDown()
+	if err := owner.indexTerminatingPods(); err != nil {
+		t.Fatal(err)
+	}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "edge", Labels: map[string]string{constants.EdgeNodeLabel: "", "selected": "yes"}}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+	if err := core.Nodes().Informer().GetStore().Add(node); err != nil {
+		t.Fatal(err)
+	}
+	deadline := metav1.NewTime(time.Now().Add(-time.Hour))
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "media", Namespace: "default", UID: "old", DeletionTimestamp: &deadline}, Spec: corev1.PodSpec{NodeName: "edge"}}
+	if err := owner.pods.GetStore().Add(pod); err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]time.Duration{"0": 0, "bad": 0, "10m": 10 * time.Minute, "": 5 * time.Minute} {
+		t.Setenv("CLOUDHUB_TERMINATION_REPLAY_INTERVAL", raw)
+		controller, err := newPodTerminationResync(owner, kube.CoreV1().Pods("default"), "selected=yes")
+		if err != nil || controller.interval != want {
+			t.Fatalf("interval %s: %v %v", raw, controller, err)
+		}
+		owner.termination = controller
+	}
+	controller := owner.termination
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(controller)
+	check := func(online float64) {
+		t.Helper()
+		metrics, err := registry.Gather()
+		if err != nil || len(metrics) != 2 || metrics[0].Metric[0].Gauge.GetValue() != float64(deadline.Unix()) || metrics[1].Metric[0].Gauge.GetValue() != online {
+			t.Fatalf("metrics: %v %v", metrics, err)
+		}
+	}
+	check(0)
+	controller.schedule()
+	current = pool
+	check(1)
+	pool.AckMessageQueue.Add("workload")
+	controller.schedule()
+	if owner.queue.Len() != 1 {
+		t.Fatal("termination replay was dropped behind workload")
+	}
+	item, _ := pool.AckMessageQueue.Get()
+	pool.AckMessageQueue.Done(item)
+	controller.interval = time.Millisecond * 10
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); controller.run(ctx) }()
+	for round := 0; round < 2; round++ {
+		if err := wait.PollImmediate(time.Millisecond, time.Second, func() (bool, error) { return owner.queue.Len() > 0, nil }); err != nil {
+			t.Fatal(err)
+		}
+		key, _ := owner.queue.Get()
+		owner.queue.Done(key)
+		if key != terminationNode("edge") {
+			t.Fatal(key)
+		}
+	}
+	cancel()
+	<-done
+	if err := owner.pods.GetStore().Delete(pod); err != nil {
+		t.Fatal(err)
+	}
+	if metrics, err := registry.Gather(); err != nil || len(metrics) != 0 {
+		t.Fatal("stale UID", metrics, err)
 	}
 }
 
